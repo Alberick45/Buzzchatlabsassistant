@@ -122,6 +122,10 @@ async function assignToLeastFullTeam(memberId) {
 
 /* Move a member to a team (admin action). */
 async function moveMember(memberId, teamId) {
+  await sql.query(
+    `UPDATE memberships SET is_active=false WHERE member_id=$1 AND is_active=true`,
+    [memberId]
+  );
   await updateMember(memberId, { team_id: teamId });
   await sql.query(
     `INSERT INTO memberships (member_id, team_id) VALUES ($1, $2)`,
