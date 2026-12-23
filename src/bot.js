@@ -104,14 +104,26 @@ async function answerCbQuerySafe(ctx, ...args) {
   }
 }
 
-function isAdmin(ctx) {
+async function isAdmin(ctx) {
   const from = ctx.from;
   if (!from) return false;
-  return adminIds().includes(String(from.id));
+  if (adminIds().includes(String(from.id))) return true;
+  try {
+    const m = await getMemberByTelegramId(from.id);
+    return !!(m && m.is_admin);
+  } catch (_) {
+    return false;
+  }
 }
 
-function isAdminMember(telegramId) {
-  return adminIds().includes(String(telegramId));
+async function isAdminMember(telegramId) {
+  if (adminIds().includes(String(telegramId))) return true;
+  try {
+    const m = await getMemberByTelegramId(telegramId);
+    return !!(m && m.is_admin);
+  } catch (_) {
+    return false;
+  }
 }
 
 const bot = new Bot(BOT_TOKEN || "123456:TEST-TOKEN");
@@ -321,7 +333,7 @@ async function showStep(ctx, member, step) {
 async function showTeamStep(ctx, member) {
   let teamId = member.team_id;
   let team = teamId ? await getTeamById(teamId) : null;
-  const isAdmin = isAdminMember(member.telegram_id);
+  const isAdmin = await isAdminMember(member.telegram_id);
 
   if (!team) {
     // Newcomer with no team: auto-assign to the team with the fewest members.
@@ -721,7 +733,7 @@ bot.command("submit", async (ctx) => {
 });
 
 bot.command("status", async (ctx) => {
-  if (!isAdmin(ctx)) {
+  if (!(await isAdmin(ctx))) {
     await ctx.reply("Admins only.");
     return;
   }
@@ -744,13 +756,13 @@ bot.command("status", async (ctx) => {
 });
 
 /* Require admin (owner/admin) — leads are not admins unless also admin/owner. */
-function requireAdmin(ctx) {
-  return isAdmin(ctx);
+async function requireAdmin(ctx) {
+  return await isAdmin(ctx);
 }
 
 /* Require admin or lead of a specific team. */
 async function requireAdminOrLead(ctx, teamId) {
-  if (isAdmin(ctx)) return true;
+  if (await isAdmin(ctx)) return true;
   const from = ctx.from;
   if (!from) return false;
   return await isLeadOf(from.id, teamId);
@@ -1050,10 +1062,50 @@ bot.command("export", async (ctx) => {
   await auditLog(ctx.from.id, "export_members", "members", "all");
 });
 
+bot.command("addadmin", async (ctx) => {
+  if (!(await requireAdmin(ctx))) {
+    await ctx.reply("Admins only.");
+    return;
+  }
+  const parts = (ctx.match ? ctx.match.trim() : "").split(/\s+/);
+  if (!parts[0]) {
+    await ctx.reply("Usage: /addadmin <telegram_id or @username>");
+    return;
+  }
+  const target = await resolveMember(parts[0].replace("@", ""));
+  if (!target) {
+    await ctx.reply("Member not found.");
+    return;
+  }
+  await updateMember(target.id, { is_admin: true });
+  await auditLog(ctx.from.id, "add_admin", "member", String(target.id));
+  await ctx.reply(`${target.display_name || target.first_name} is now an admin.`);
+});
+
+bot.command("removeadmin", async (ctx) => {
+  if (!(await requireAdmin(ctx))) {
+    await ctx.reply("Admins only.");
+    return;
+  }
+  const parts = (ctx.match ? ctx.match.trim() : "").split(/\s+/);
+  if (!parts[0]) {
+    await ctx.reply("Usage: /removeadmin <telegram_id or @username>");
+    return;
+  }
+  const target = await resolveMember(parts[0].replace("@", ""));
+  if (!target) {
+    await ctx.reply("Member not found.");
+    return;
+  }
+  await updateMember(target.id, { is_admin: false });
+  await auditLog(ctx.from.id, "remove_admin", "member", String(target.id));
+  await ctx.reply(`${target.display_name || target.first_name} is no longer an admin.`);
+});
+
 /* Action buttons from /who: move to team, set lead, close. */
 bot.callbackQuery(/^action:(move|setlead|close):(\d+):?(\d*)$/, async (ctx) => {
-  if (!requireAdmin(ctx)) {
-    await ctx.answerCbQuery("Admins only.");
+  if (!(await requireAdmin(ctx))) {
+    await ctx.reply("Admins only.");
     return;
   }
   const [, act, memberIdStr, teamIdStr] = ctx.match;
@@ -1383,7 +1435,7 @@ bot.callbackQuery(/^moveto:(\d+)$/, async (ctx) => {
     await answerCbQuerySafe(ctx,);
     return;
   }
-  if (!isAdminMember(member.telegram_id)) {
+  if (!(await isAdminMember(member.telegram_id))) {
     await answerCbQuerySafe(ctx,"Admins only.");
     return;
   }

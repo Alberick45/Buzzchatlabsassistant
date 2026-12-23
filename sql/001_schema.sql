@@ -25,7 +25,8 @@ CREATE TABLE IF NOT EXISTS members (
   wants TEXT[] DEFAULT '{}',   -- collaborators, mentors, learning
   country TEXT,
   university TEXT,
-  gender TEXT,            -- gender (optional)
+  gender TEXT,
+is_admin BOOLEAN DEFAULT FALSE,            -- gender (optional)
   team_id INTEGER REFERENCES teams(id),
   onboard_step INTEGER DEFAULT 0, -- 0 = not started, N = finished onboarding
   hidden_fields TEXT[] DEFAULT '{}', -- fields the member asked to hide
