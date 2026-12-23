@@ -1,0 +1,120 @@
+{
+  "version": "1",
+  "updated": "December 2026",
+  "title": "BuzzChat Labs Handbook",
+  "intro": "Everything you need to know in one place. BuzzChat Labs is a community of builders. We learn by building real things together: software, hardware, designs, games, anything you are curious about. It is not a class and nobody is graded on how much they already know. If you are new, you are exactly who this is for.\n\nWe are a family. No one is a boss, no question is dumb, and unfinished work is welcome. The whole community is a pilot: we will review it around mid-2027 and keep what works.",
+  "sections": [
+    {
+      "id": "what",
+      "title": "1. What is BuzzChat Labs?",
+      "content": "BuzzChat Labs is a community of builders. We learn by building real things together: software, hardware, designs, games, anything you are curious about. It is not a class and nobody is graded on how much they already know. If you are new, you are exactly who this is for.\n\nWe are a family. No one is a boss, no question is dumb, and unfinished work is welcome. The whole community is a pilot: we will review it around mid-2027 and keep what works."
+    },
+    {
+      "id": "organised",
+      "title": "2. How we are organised",
+      "content": "Teams 1 to 5. Everyone belongs to one team, and each team has two leads. Your team has its own topic in our Telegram group.\n\nNo team yet? Message Albert, Marvin or Mr Asare and we will place you.\n\nTeams tracker: the file Buzzchat_Teams_Public.xlsx in the General topic lists every team and member. Check your name.\n\nWhat leads do: they help new members get started, keep the team talking, and send the organisers the team list."
+    },
+    {
+      "id": "topics",
+      "title": "3. Where things happen in Telegram",
+      "content": "General — Announcements, introductions, questions for everyone.\nTeam 1 to Team 5 — Your team's space: ideas, building, help.\nShow & Tell — Share what you have built, finished or not.\nBuild-Off Submissions — Where competition entries are posted."
+    },
+    {
+      "id": "things",
+      "title": "4. The three things we do",
+      "content": "A. Build with your team. Pick something you are curious about and work on it. Ask for help in your team topic. Share half-finished work, because that is how we get better together.\n\nB. Build Weekends. Our main competition. The last weekend of every month, Friday to Sunday. The theme changes with the season.\n\nTimeline: Friday — theme and rules posted. Form your team or go solo, choose your idea. Saturday — build. Ask for help in your team topic. Sunday 4:00 PM — deadline. Post your project in the Build-Off Submissions topic. After the deadline: judges score every entry, results posted in the group."
+    },
+    {
+      "id": "buildweekend",
+      "title": "5. Build Weekend — what to submit",
+      "content": "1. Project name and a one-line description.\n2. A link or a file.\n3. A 1 to 2 minute video, or 3 photos, showing that it works.\n4. Who did what.\n5. A short document: what problem it solves and who it helps.\n\nRules:\n• One project per team. Solo entries are allowed too.\n• Start your Build Weekend project during the weekend.\n• AI tools and agents are welcome. You must understand what you submit.\n• A PDF alone is not enough. Show something working: a link, a demo video, or photos.\n• Entries after the deadline are not ranked, but you can still share them for feedback.\n\nMain idea: every team also has a main idea — the longer-term project you care about most. On Build Weekend you present a short update on it (about 2 minutes) next to your weekend build."
+    },
+    {
+      "id": "judging",
+      "title": "6. How judging works",
+      "content": "Every entry is scored out of 100 by at least two judges, in four equal parts:\n• Fit with the theme (25 pts) — Does it match the weekend's theme and help someone?\n• It works (25 pts) — Can we open it, run it or watch it working?\n• Creativity and usefulness (25 pts) — Is the idea fresh, and would people really use it?\n• Presentation (25 pts) — Is the explanation, video or document clear?\n\nJudges do not score a team they belong to or helped. The scores are published after results."
+    },
+    {
+      "id": "rankings",
+      "title": "7. Rankings and the Buzzchat Cup",
+      "content": "The Christmas Build-Off started Season 1 of the Buzzchat Cup. Team 5 won the Christmas Build-Off and is the Christmas Champion, starting Season 1 with a points lead.\n\nEach mini competition and Build Weekend adds Core Points to your team's total.\nSuggested points for each weekend: 1st place 10, 2nd place 7, 3rd place 5, every other team that submits 2, and 1 bonus point for presenting your main idea.\n\nThe top teams meet in the Cup Final next December."
+    },
+    {
+      "id": "rules",
+      "title": "8. Group rules",
+      "content": "1. No one is a boss. We are all equal, whatever your level.\n2. Ask anything. Stuck on a build, school or life? Ask. Nobody should feel shy.\n3. Take your time. Great teams take time to build.\n4. Meetings are coming. We meet once in a while. Dates are announced in General.\n5. We are here to grow. We learn from each other and lift each other up.\n6. Help the way you would want to be helped. Be patient and kind with basic questions.\n7. Share half-finished things. Showing unfinished work is how we get better together."
+    },
+    {
+      "id": "next",
+      "title": "9. What is coming next",
+      "content": "• Mini competition: Christmas, round 2 — the date will be announced in General.\n• First monthly Build Weekend: 29 to 31 January 2027 (planned).\n• Every week: share ideas in the Arcade and in your team topic. Game night is on Friday evenings."
+    },
+    {
+      "id": "glossary",
+      "title": "10. Glossary",
+      "content": "• Build Weekend: the monthly Friday-to-Sunday competition.\n• Mini competition: a shorter competition between Build Weekends.\n• Main idea: your team's longer-term project, presented on Build Weekend.\n• Core Points: season points that decide the team rankings.\n• Buzzchat Cup: the season-long competition, ending with a Cup Final next December.\n• Programmers Arcade: our shared space for ideas and games, opened through the bot.\n• Show & Tell: the topic for sharing work in progress or finished work."
+    }
+  ],
+  "faq": [
+    {
+      "q": "I am a complete beginner. Can I join?",
+      "a": "Yes. Join a team, share what you want to learn, and ask for help.",
+      "keywords": ["beginner", "new", "join", "can i join", "no experience"]
+    },
+    {
+      "q": "I do not have a team.",
+      "a": "Message Albert, Marvin or Mr Asare and we will place you in a team.",
+      "keywords": ["no team", "no team yet", "which team", "team placement", "placed"]
+    },
+    {
+      "q": "Can I work alone?",
+      "a": "Yes. Personal (solo) entries are allowed.",
+      "keywords": ["alone", "solo", "by myself", "personal entry"]
+    },
+    {
+      "q": "Can I use AI?",
+      "a": "Yes, but you are responsible for understanding and presenting your work.",
+      "keywords": ["ai", "artificial intelligence", "use ai", "tools"]
+    },
+    {
+      "q": "I missed a Build Weekend. Can I still take part?",
+      "a": "Yes. Join the next one, and share your work in Show & Tell any time.",
+      "keywords": ["missed", "next build weekend", "take part"]
+    },
+    {
+      "q": "What if I cannot finish?",
+      "a": "Submit what you have. Unfinished work is welcome, as long as something works or can be shown.",
+      "keywords": ["cannot finish", "unfinished", "half-finished"]
+    },
+    {
+      "q": "Where do I post my entry?",
+      "a": "In the Build-Off Submissions topic in the Telegram group.",
+      "keywords": ["where", "post", "entry", "submission", "submit"]
+    },
+    {
+      "q": "How do I submit my project?",
+      "a": "Use /submit in the bot, or post in the Build-Off Submissions topic with: project name, one-line description, a link or file, a 1-2 minute video or 3 photos, who did what, and a short document about the problem it solves and who it helps.",
+      "keywords": ["how do i submit", "submit my project", "submission fields", "what to submit"]
+    },
+    {
+      "q": "What is the bot for?",
+      "a": "The bot opens the Arcade for ideas and games, answers questions about these rules, helps you set up your profile, and shows you your team.",
+      "keywords": ["bot", "what is the bot for", "arcade", "commands"]
+    },
+    {
+      "q": "Who do I ask if I am still lost?",
+      "a": "Your team lead first, then Albert, Marvin or Mr Asare.",
+      "keywords": ["lost", "help", "who do i ask", "organiser", "lead"]
+    },
+    {
+      "q": "When is the next Build Weekend?",
+      "a": "The first monthly Build Weekend is planned for 29 to 31 January 2027. The exact date will be announced in General.",
+      "keywords": ["next build weekend", "when", "date", "29 to 31", "january"]
+    },
+    {
+      "q": "What are Core Points and the Buzzchat Cup?",
+      "a": "Core Points are season points that decide the team rankings. Each mini competition and Build Weekend adds points: 1st place 10, 2nd place 7, 3rd place 5, every other team that submits 2, plus 1 bonus point for presenting your main idea. The top teams meet in the Cup Final next December.",
+      "keywords": ["core points", "buzzchat cup", "rankings", "points", "leaderboard"]
+    }
+  ]
+}

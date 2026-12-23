@@ -1,0 +1,1213 @@
+"use strict";
+
+// BuzzChat Labs assistant — Phase 1 core bot.
+// Stack: Node.js + grammY (Telegram) + Neon Postgres.
+// Why this stack:
+//   * grammY is small, well documented, and callback/button driven — perfect
+//     for an explicit state machine with no AI dependency.
+//   * Node.js runs on Render's free web service.
+//   * Neon Postgres has a generous free tier and a serverless driver that
+//     works over HTTPS (no persistent disk or socket needed on Render).
+//   * Plain JavaScript so a student can read and maintain it.
+//
+// Secrets (BOT_TOKEN, ADMIN_IDS, DATABASE_URL, ...) live in environment
+// variables only and are never committed.
+
+require("dotenv").config({ path: ".env.local" });
+
+const { Bot, InlineKeyboard, Keyboard } = require("grammy");
+const {
+  upsertMember,
+  getMemberByTelegramId,
+  getMemberById,
+  updateMember,
+  deleteMember,
+  getTeams,
+  getTeamById,
+  getTeamMemberCounts,
+  assignToLeastFullTeam,
+  moveMember,
+  getMemberRoles,
+  setRole,
+  isAdminOrLead,
+  adminIds,
+  auditLog,
+  getNextEvent,
+  findMembers,
+} = require("./db");
+const { getSection, sectionList, chunkText, searchFaq, handbook } = require("./handbook");
+
+const BOT_TOKEN = process.env.BOT_TOKEN;
+const BOT_USERNAME = process.env.BOT_USERNAME || "BuzzChat5bot";
+const GROUP_CHAT_ID = process.env.GROUP_CHAT_ID
+  ? BigInt(process.env.GROUP_CHAT_ID)
+  : null;
+const GROUP_CHAT_ID_NUMBER = GROUP_CHAT_ID ? Number(GROUP_CHAT_ID) : null;
+const INTRO_TOPIC_ID = process.env.INTRO_TOPIC_ID
+  ? parseInt(process.env.INTRO_TOPIC_ID, 10)
+  : null;
+const SUBMISSIONS_TOPIC_ID = process.env.SUBMISSIONS_TOPIC_ID
+  ? parseInt(process.env.SUBMISSIONS_TOPIC_ID, 10)
+  : null;
+let TEAM_TOPIC_IDS = {};
+try {
+  TEAM_TOPIC_IDS = JSON.parse(process.env.TEAM_TOPIC_IDS || "{}");
+} catch (_) {
+  TEAM_TOPIC_IDS = {};
+}
+
+/* Map a Telegram topic id to a team, using TEAM_TOPIC_IDS from .env. */
+function teamForTopic(threadId) {
+  for (const [teamName, topicId] of Object.entries(TEAM_TOPIC_IDS)) {
+    if (topicId != null && String(topicId) === String(threadId)) {
+      return teamName;
+    }
+  }
+  return null;
+}
+const ARCADE_URL = process.env.ARCADE_URL || "https://arcade.buzzchatlabs.example";
+
+// One-off "edit this field" state: userId -> field name.
+// (In-memory is fine for a student-run bot; a restart only drops pending edits.)
+const pendingEdit = new Map();
+
+// Rate limiter: 20 commands per minute per user.
+const commandTimes = new Map();
+function rateLimited(userId) {
+  const now = Date.now();
+  const times = commandTimes.get(userId) || [];
+  const recent = times.filter((t) => now - t < 60000);
+  if (recent.length >= 20) return true;
+  recent.push(now);
+  commandTimes.set(userId, recent);
+  return false;
+}
+
+function isAdmin(ctx) {
+  const from = ctx.from;
+  if (!from) return false;
+  return adminIds().includes(String(from.id));
+}
+
+function isAdminMember(telegramId) {
+  return adminIds().includes(String(telegramId));
+}
+
+const bot = new Bot(BOT_TOKEN || "123456:TEST-TOKEN");
+
+bot.catch((err) => {
+  console.error("grammy error:", err);
+});
+
+// ---------- Keyboards ----------
+
+function mainMenuKeyboard() {
+  return InlineKeyboard.from([
+    [
+      { text: "My profile", callback_data: "menu:profile" },
+      { text: "My team", callback_data: "menu:team" },
+    ],
+    [
+      { text: "Handbook", callback_data: "menu:handbook" },
+      { text: "Next event", callback_data: "menu:next" },
+    ],
+    [
+      { text: "Find members", callback_data: "menu:find" },
+      { text: "Open Arcade", url: ARCADE_URL },
+    ],
+    [{ text: "Help", callback_data: "menu:help" }],
+  ]);
+}
+
+function skipKeyboard() {
+  return InlineKeyboard.from([[{ text: "Skip", callback_data: "onboard:skip" }]]);
+}
+
+function multiSelectKeyboard(prefix, options, selected) {
+  const rows = [];
+  let row = [];
+  for (const opt of options) {
+    const on = selected.includes(opt);
+    row.push({
+      text: (on ? "✓ " : "") + opt,
+      callback_data: `${prefix}:${opt.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`,
+    });
+    if (row.length === 2) {
+      rows.push(row);
+      row = [];
+    }
+  }
+  if (row.length) rows.push(row);
+  rows.push([
+    { text: "Other…", callback_data: `${prefix}:other` },
+    { text: "Done", callback_data: `${prefix}:done` },
+  ]);
+  return InlineKeyboard.from(rows);
+}
+
+const INTEREST_OPTIONS = [
+  "Web development",
+  "Mobile apps",
+  "Games",
+  "AI / ML",
+  "Design & UI",
+  "Hardware / electronics",
+  "Writing / content",
+  "Music / audio",
+  "Data",
+];
+
+const WANT_OPTIONS = ["Collaborators", "Mentors", "Learning", "Jobs / gigs"];
+
+// ---------- Onboarding ----------
+
+const STEP_NAME = 0;
+const STEP_BIO = 1;
+const STEP_INTERESTS = 2;
+const STEP_WANTS = 3;
+const STEP_LOCATION = 4;
+const STEP_TEAM = 5;
+const STEP_CONSENT = 6;
+const STEP_FINISHED = 7;
+
+function draftOf(member) {
+  const raw = member && member.draft;
+  if (!raw) return {};
+  if (typeof raw === "object") return raw;
+  try {
+    return JSON.parse(raw);
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveDraft(memberId, draft) {
+  return updateMember(memberId, { draft: JSON.stringify(draft) });
+}
+
+const optionKey = (opt) => opt.toLowerCase().replace(/[^a-z0-9]+/g, "_");
+
+/* Toggle a single choice in a multi-select array. Pure, testable. */
+function toggleSelection(selected, key) {
+  const next = [...selected];
+  const idx = next.indexOf(key);
+  if (idx === -1) next.push(key);
+  else next.splice(idx, 1);
+  return next;
+}
+
+async function showStep(ctx, member, step) {
+  const draft = draftOf(member);
+
+  if (step === STEP_NAME) {
+    await ctx.reply(
+      "Welcome to BuzzChat Labs! 👋\n\nLet's set up your profile (about 2 minutes, every step skippable).\n\nWhat should we call you? (preferred display name)",
+      { reply_markup: skipKeyboard() }
+    );
+    return;
+  }
+  if (step === STEP_BIO) {
+    await ctx.reply(
+      "Got it. What are you building, or what do you want to learn?",
+      { reply_markup: skipKeyboard() }
+    );
+    return;
+  }
+  if (step === STEP_INTERESTS) {
+    const selected = draft.interests || [];
+    await ctx.reply(
+      "Pick your interests and skills (tap to toggle, then tap Done):",
+      {
+        reply_markup: multiSelectKeyboard(
+          "int",
+          INTEREST_OPTIONS,
+          selected
+        ),
+      }
+    );
+    return;
+  }
+  if (step === STEP_WANTS) {
+    const selected = draft.wants || [];
+    await ctx.reply(
+      "What do you want from the community? (tap to toggle, then Done)",
+      {
+        reply_markup: multiSelectKeyboard("want", WANT_OPTIONS, selected),
+      }
+    );
+    return;
+  }
+  if (step === STEP_LOCATION) {
+    await ctx.reply(
+      "Country and university (optional, e.g. Ghana, University of Cape Coast):",
+      { reply_markup: skipKeyboard() }
+    );
+    return;
+  }
+  if (step === STEP_TEAM) {
+    await showTeamStep(ctx, member);
+    return;
+  }
+  if (step === STEP_CONSENT) {
+    await ctx.reply(
+      "Should we post a short intro card about you in the Introductions topic of the group?",
+      {
+        reply_markup: InlineKeyboard.from([
+          [
+            { text: "Yes", callback_data: "consent:yes" },
+            { text: "No", callback_data: "consent:no" },
+          ],
+        ]),
+      }
+    );
+    return;
+  }
+}
+
+async function showTeamStep(ctx, member) {
+  let teamId = member.team_id;
+  let team = teamId ? await getTeamById(teamId) : null;
+  const isAdmin = isAdminMember(member.telegram_id);
+
+  if (!team) {
+    // Newcomer with no team: auto-assign to the team with the fewest members.
+    teamId = await assignToLeastFullTeam(member.id);
+    team = teamId ? await getTeamById(teamId) : null;
+    if (team) {
+      await ctx.reply(
+        `You didn't have a team yet, so I placed you in ${team.name} (fewest members).`
+      );
+    }
+  }
+
+  if (team) {
+    const { sql } = require("./db");
+    const leadRows = await sql.query(
+      `SELECT r.member_id FROM roles r WHERE r.team_id = $1 AND r.role = 'lead'`,
+      [team.id]
+    );
+    const leads = [];
+    for (const r of leadRows) {
+      const leadMember = await getMemberById(r.member_id);
+      if (leadMember) leads.push(leadMember.display_name || "Lead");
+    }
+    const counts = await getTeamMemberCounts();
+    const countRow = counts.find((c) => c.id === team.id);
+    const msg = [
+      `*Your team: ${team.name}*`,
+      `Leads: ${leads.length ? leads.join(", ") : "not set yet"}`,
+      `Members: ${countRow ? countRow.member_count : 0}`,
+    ].join("\n");
+
+    const keyboard = [
+      [{ text: "Next", callback_data: "onboard:next" }],
+    ];
+    if (isAdmin) {
+      const teams = await getTeams();
+      const moveRows = teams.map((t) => [
+        { text: `Move to ${t.name}`, callback_data: `moveto:${t.id}` },
+      ]);
+      keyboard.unshift(...moveRows);
+    }
+    await ctx.reply(msg, { parse_mode: "Markdown", reply_markup: InlineKeyboard.from(keyboard) });
+  } else {
+    await ctx.reply(
+      "No teams found yet. An organiser will place you shortly.",
+      { reply_markup: InlineKeyboard.from([[{ text: "Next", callback_data: "onboard:next" }]]) }
+    );
+  }
+}
+
+async function finishOnboarding(ctx, member) {
+  // Re-fetch so team_id reflects any onboarding-team assignment.
+  member = await getMemberByTelegramId(member.telegram_id);
+  const draft = draftOf(member);
+  const updates = {};
+  if (draft.name) updates.display_name = draft.name;
+  if (draft.bio) updates.bio = draft.bio;
+  if (draft.interests) updates.interests = draft.interests;
+  if (draft.skills) updates.skills = draft.skills;
+  if (draft.wants) updates.wants = draft.wants;
+  if (draft.location) {
+    updates.country = draft.location;
+  }
+  if (Object.keys(updates).length) await updateMember(member.id, updates);
+
+  await updateMember(member.id, { onboard_step: STEP_FINISHED, draft: "{}" });
+
+  if (draft.consent && GROUP_CHAT_ID && INTRO_TOPIC_ID) {
+    const counts = await getTeamMemberCounts();
+    const countRow = counts.find((c) => c.id === member.team_id);
+    const card = [
+      `👋 New member: *${draft.name || member.first_name || "Member"}*`,
+      ``,
+      `Building / learning: ${draft.bio || "—"}`,
+      `Interests & skills: ${(draft.interests || []).join(", ") || "—"}`,
+      `Looking for: ${(draft.wants || []).join(", ") || "—"}`,
+      `Location: ${draft.location || "—"}`,
+      `Team: ${member.team_id ? "assigned" : "—"}`,
+      ``,
+      "Welcome to BuzzChat Labs! 🐝",
+    ].join("\n");
+    try {
+      await bot.api.sendMessage(GROUP_CHAT_ID.toString(), card, {
+        parse_mode: "Markdown",
+        message_thread_id: INTRO_TOPIC_ID,
+      });
+    } catch (err) {
+      console.error("Failed to post intro card:", err);
+    }
+  }
+
+  await ctx.reply(
+    "You're all set! 🎉 Here's your main menu.",
+    { reply_markup: mainMenuKeyboard() }
+  );
+  try {
+    await auditLog(member.id, "onboard_complete", "member", String(member.id));
+  } catch (_) {}
+}
+
+// ---------- Middleware: load member in private chats ----------
+
+bot.use(async (ctx, next) => {
+  if (ctx.chat && ctx.chat.type === "private") {
+    const from = ctx.from;
+    if (from) {
+      if (rateLimited(from.id)) {
+        await ctx.reply("Slow down a bit — try again in a minute.");
+        return;
+      }
+      let member = await getMemberByTelegramId(from.id);
+      if (!member) {
+        member = await upsertMember(from);
+        try {
+          await auditLog(member.id, "member_seen", "member", String(member.id));
+        } catch (_) {}
+      }
+      ctx.member = member;
+    }
+  }
+  return next();
+});
+
+// ---------- Commands ----------
+
+bot.command("start", async (ctx) => {
+  if (ctx.chat.type !== "private") {
+    await ctx.reply(
+      `Open me in private chat: https://t.me/${BOT_USERNAME}`
+    );
+    return;
+  }
+  const member = ctx.member;
+  const payload = ctx.match ? ctx.match.trim() : "";
+
+  if (member.onboard_step >= STEP_FINISHED) {
+    if (payload === "join") {
+      await ctx.reply(
+        "Welcome to BuzzChat Labs! Use the menu below.",
+        { reply_markup: mainMenuKeyboard() }
+      );
+    } else {
+      await ctx.reply("Main menu:", { reply_markup: mainMenuKeyboard() });
+    }
+    return;
+  }
+
+  if (payload === "join") {
+    await ctx.reply(
+      "You were invited from the group. Let's finish your introduction."
+    );
+  } else {
+    await ctx.reply("Welcome back! Continuing your introduction.");
+  }
+  await showStep(ctx, member, member.onboard_step);
+});
+
+bot.command("help", async (ctx) => {
+  const text = [
+    "*BuzzChat Labs bot commands*",
+    "",
+    "/start — Open the main menu (or resume onboarding)",
+    "/help — This list",
+    "/myid — Show your chat / topic ids (for setting up admins)",
+    "/profile — View and edit your profile",
+    "/team — Show your team and leads",
+    "/handbook — Community handbook sections",
+    "/rules — Group rules",
+    "/faq — Search the FAQ (try: /faq no team)",
+    "/next — Next event",
+    "/submit — How to submit a Build-Off entry",
+    "/find <name> — Find members",
+    "/arcade — Open the Programmers Arcade",
+    "",
+    "Admins: /status",
+  ].join("\n");
+  await ctx.reply(text, { parse_mode: "Markdown" });
+});
+
+bot.command("myid", async (ctx) => {
+  const parts = [`Your chat id: ${ctx.from.id}`];
+  if (ctx.chat.type !== "private" && ctx.chat.id) {
+    parts.push(`Group chat id: ${ctx.chat.id}`);
+    if (ctx.msg.message_thread_id) {
+      parts.push(`Topic id: ${ctx.msg.message_thread_id}`);
+    }
+  }
+  parts.push(
+    "",
+    "To make yourself an admin, add your chat id to ADMIN_IDS in .env and redeploy."
+  );
+  await ctx.reply(parts.join("\n"));
+});
+
+bot.command("profile", async (ctx) => {
+  if (ctx.chat.type !== "private") return;
+  const member = ctx.member;
+  if (!member || member.onboard_step < STEP_FINISHED) {
+    await ctx.reply("Finish onboarding first with /start.");
+    return;
+  }
+  const hidden = member.hidden_fields || [];
+  const lines = [
+    `*Profile:* ${member.display_name || member.first_name || "Member"}`,
+    `Username: ${member.username || "—"}`,
+    hidden.includes("bio") ? "" : `Bio: ${member.bio || "—"}`,
+    hidden.includes("interests")
+      ? ""
+      : `Interests: ${(member.interests || []).join(", ") || "—"}`,
+    hidden.includes("wants")
+      ? ""
+      : `Looking for: ${(member.wants || []).join(", ") || "—"}`,
+    hidden.includes("location")
+      ? ""
+      : `Location: ${member.country || "—"}`,
+    `Team: ${member.team_id ? "assigned" : "none yet"}`,
+  ];
+  const keyboard = InlineKeyboard.from([
+    [
+      { text: "Edit name", callback_data: "edit:name" },
+      { text: "Edit bio", callback_data: "edit:bio" },
+    ],
+    [
+      { text: "Edit interests", callback_data: "edit:interests" },
+      { text: "Edit wants", callback_data: "edit:wants" },
+    ],
+    [
+      { text: "Edit location", callback_data: "edit:location" },
+      { text: "Hide/show fields", callback_data: "edit:hide" },
+    ],
+    [{ text: "Delete my profile (/deleteme)", callback_data: "profile:delete" }],
+  ]);
+  await ctx.reply(lines.filter(Boolean).join("\n"), {
+    parse_mode: "Markdown",
+    reply_markup: keyboard,
+  });
+});
+
+bot.command("deleteme", async (ctx) => {
+  if (ctx.chat.type !== "private") return;
+  const member = ctx.member;
+  if (!member) {
+    await ctx.reply("No profile found.");
+    return;
+  }
+  await ctx.reply(
+    "This will erase your profile and team assignment. It cannot be undone. Continue?",
+    {
+      reply_markup: InlineKeyboard.from([
+        [
+          { text: "Yes, delete everything", callback_data: "confirm:delete" },
+          { text: "Cancel", callback_data: "cancel:delete" },
+        ],
+      ]),
+    }
+  );
+});
+
+bot.command("team", async (ctx) => {
+  if (ctx.chat.type !== "private") return;
+  const member = ctx.member;
+  if (!member || member.onboard_step < STEP_FINISHED) {
+    await ctx.reply("Finish onboarding first with /start.");
+    return;
+  }
+  await showTeamStep(ctx, member);
+});
+
+bot.command("find", async (ctx) => {
+  if (ctx.chat.type !== "private") {
+    await ctx.reply("Use /find <name> in private chat.");
+    return;
+  }
+  const query = ctx.match ? ctx.match.trim() : "";
+  if (!query) {
+    await ctx.reply("Search members by name, bio or interests:\n/find <query>");
+    return;
+  }
+  const results = await findMembers(query);
+  if (!results.length) {
+    await ctx.reply("No members found.");
+    return;
+  }
+  const lines = results.map(
+    (m) =>
+      `• ${m.display_name || m.username || "Member"}${
+        m.team_name ? ` — ${m.team_name}` : ""
+      }${m.bio ? ` — ${m.bio.slice(0, 60)}` : ""}`
+  );
+  await ctx.reply(`*Found ${results.length}:*\n\n${lines.join("\n")}`, {
+    parse_mode: "Markdown",
+  });
+});
+
+bot.command("handbook", async (ctx) => {
+  const rows = sectionList().map((s) => [
+    { text: s.title, callback_data: `hb:${s.id}` },
+  ]);
+  await ctx.reply(
+    "*BuzzChat Labs Handbook* — pick a section:",
+    { parse_mode: "Markdown", reply_markup: InlineKeyboard.from(rows) }
+  );
+});
+
+bot.command("rules", async (ctx) => {
+  const section = getSection("rules");
+  if (!section) return await ctx.reply("Rules not found.");
+  for (const chunk of chunkText(section.content)) {
+    await ctx.reply(`*${section.title}*\n\n${chunk}`, {
+      parse_mode: "Markdown",
+    });
+  }
+});
+
+bot.command("faq", async (ctx) => {
+  const query = ctx.match ? ctx.match.trim() : "";
+  if (!query) {
+    const rows = handbookFaqList();
+    await ctx.reply(
+      "Frequently asked questions — tap one, or type /faq <your question>:",
+      { reply_markup: InlineKeyboard.from(rows) }
+    );
+    return;
+  }
+  const match = searchFaq(query);
+  if (!match) {
+    await ctx.reply(
+      "I'm not sure — ask an organiser.",
+      {
+        reply_markup: InlineKeyboard.from([
+          [
+            {
+              text: "Message an admin",
+              url: `https://t.me/${BOT_USERNAME}`,
+            },
+          ],
+        ]),
+      }
+    );
+    return;
+  }
+  await ctx.reply(`*Q: ${match.q}*\n\n${match.a}`, { parse_mode: "Markdown" });
+});
+
+function handbookFaqList() {
+  const rows = [];
+  let row = [];
+  for (const [i, entry] of handbook.faq.entries()) {
+    row.push({ text: entry.q, callback_data: `faq:${i}` });
+    if (row.length === 2) {
+      rows.push(row);
+      row = [];
+    }
+  }
+  if (row.length) rows.push(row);
+  return rows;
+}
+
+bot.command("next", async (ctx) => {
+  const event = await getNextEvent();
+  if (!event) {
+    await ctx.reply(
+      "No upcoming event scheduled yet. Build Weekends run the last weekend of every month (Friday–Sunday)."
+    );
+    return;
+  }
+  await ctx.reply(
+    `*Next event: ${event.title}*\n${event.description || ""}${
+      event.theme ? `\nTheme: ${event.theme}` : ""
+    }\nDeadline: ${new Date(event.deadline).toLocaleString()}`,
+    { parse_mode: "Markdown" }
+  );
+});
+
+bot.command("submit", async (ctx) => {
+  const text = [
+    "*Submitting a Build-Off entry*",
+    "",
+    "1. Project name and a one-line description.",
+    "2. A link or a file.",
+    "3. A 1–2 minute video, or 3 photos, showing that it works.",
+    "4. Who did what.",
+    "5. A short document: what problem it solves and who it helps.",
+    "",
+    "Post your entry in the Build-Off Submissions topic.",
+    "Entries after the deadline are not ranked, but you can still share them for feedback.",
+  ].join("\n");
+  await ctx.reply(text, { parse_mode: "Markdown" });
+});
+
+bot.command("arcade", async (ctx) => {
+  await ctx.reply(
+    `Programmers Arcade: ${ARCADE_URL}\nIdeas, games and game night (Fridays).`
+  );
+});
+
+bot.command("status", async (ctx) => {
+  if (!isAdmin(ctx)) {
+    await ctx.reply("Admins only.");
+    return;
+  }
+  try {
+    const { sql } = require("./db");
+    await sql.query(`SELECT 1`);
+  } catch (err) {
+    await ctx.reply(`Database: ❌ ${err.message}`);
+    return;
+  }
+  const counts = await getTeamMemberCounts();
+  const totalMembers = counts.reduce((a, c) => a + Number(c.member_count), 0);
+  const lines = [
+    "*Bot status*",
+    `Database: ✅ connected`,
+    `Members: ${totalMembers}`,
+    `Teams: ${counts.map((c) => `${c.name}: ${c.member_count}`).join(", ")}`,
+  ];
+  await ctx.reply(lines.join("\n"), { parse_mode: "Markdown" });
+});
+
+// ---------- Onboarding: free-text input ----------
+
+bot.on("message:text", async (ctx) => {
+  if (ctx.chat.type !== "private") return;
+  const member = ctx.member;
+  if (!member) return;
+
+  // Pending profile edit (takes priority; only set after onboarding).
+  const editing = pendingEdit.get(member.telegram_id);
+  if (editing) {
+    pendingEdit.delete(member.telegram_id);
+    let field = editing;
+    if (field === "interests") {
+      await updateMember(member.id, {
+        interests: textArray(ctx.msg.text),
+      });
+    } else if (field === "wants") {
+      await updateMember(member.id, {
+        wants: textArray(ctx.msg.text),
+      });
+    } else {
+      await updateMember(member.id, { [field]: ctx.msg.text.trim() });
+    }
+    await ctx.reply("Saved.");
+    return;
+  }
+
+  if (member.onboard_step >= STEP_FINISHED) return; // no-op for finished members
+
+  const step = member.onboard_step;
+  const text = ctx.msg.text.trim();
+
+  // Free-text "Other…" entries during multi-select steps.
+  const draft = draftOf(member);
+  if (draft._awaiting === "interests") {
+    delete draft._awaiting;
+    draft.interests = draft.interests || [];
+    draft.interests.push(text);
+    await saveDraft(member.id, draft);
+    await ctx.reply(`Added "${text}" to your interests.`);
+    await showStep(ctx, member, STEP_INTERESTS);
+    return;
+  }
+  if (draft._awaiting === "wants") {
+    delete draft._awaiting;
+    draft.wants = draft.wants || [];
+    draft.wants.push(text);
+    await saveDraft(member.id, draft);
+    await ctx.reply(`Added "${text}" to what you're looking for.`);
+    await showStep(ctx, member, STEP_WANTS);
+    return;
+  }
+
+  if (step === STEP_NAME || step === STEP_BIO || step === STEP_LOCATION) {
+    if (text.toLowerCase() === "skip") {
+      // keep step, advance
+    } else {
+      const draft = draftOf(member);
+      if (step === STEP_NAME) draft.name = text;
+      if (step === STEP_BIO) draft.bio = text;
+      if (step === STEP_LOCATION) draft.location = text;
+      await saveDraft(member.id, draft);
+    }
+    await updateMember(member.id, {
+      onboard_step: step + 1,
+    });
+    return await showStep(ctx, member, step + 1);
+  }
+
+  await ctx.reply("Use the buttons to continue your introduction, or type /start to see the menu.");
+});
+
+/* Split a comma- or newline-separated message into clean options. */
+function textArray(text) {
+  return text.split(/[,;\n]/).map((s) => s.trim()).filter(Boolean);
+}
+
+// ---------- Callbacks ----------
+
+bot.callbackQuery("onboard:skip", async (ctx) => {
+  const member = ctx.member;
+  if (!member) return;
+  await updateMember(member.id, { onboard_step: member.onboard_step + 1 });
+  await ctx.answerCbQuery();
+  await showStep(ctx, member, member.onboard_step + 1);
+});
+
+bot.callbackQuery("onboard:next", async (ctx) => {
+  const member = ctx.member;
+  if (!member) return;
+  await updateMember(member.id, { onboard_step: STEP_CONSENT });
+  await ctx.answerCbQuery();
+  await showStep(ctx, member, STEP_CONSENT);
+});
+
+bot.callbackQuery(/^int:(.+)$/, async (ctx) => {
+  const member = ctx.member;
+  if (!member || member.onboard_step !== STEP_INTERESTS) {
+    await ctx.answerCbQuery();
+    return;
+  }
+  const raw = ctx.match[1];
+  const draft = draftOf(member);
+  draft.interests = draft.interests || [];
+  if (raw === "done") {
+    await saveDraft(member.id, draft);
+    await updateMember(member.id, { onboard_step: STEP_WANTS });
+    await ctx.answerCbQuery("Saved");
+    await showStep(ctx, member, STEP_WANTS);
+    return;
+  }
+  if (raw === "other") {
+    await ctx.answerCbQuery("Send me the skill as a message");
+    // signal free text: set a marker in draft so next text goes to interests
+    draft._awaiting = "interests";
+    await saveDraft(member.id, draft);
+    return;
+  }
+  const key = raw;
+  const idx = draft.interests.indexOf(key);
+  if (idx === -1) draft.interests.push(key);
+  else draft.interests.splice(idx, 1);
+  await saveDraft(member.id, draft);
+  await ctx.answerCbQuery();
+  // re-render current step
+  await showStep(ctx, member, STEP_INTERESTS);
+});
+
+bot.callbackQuery(/^want:(.+)$/, async (ctx) => {
+  const member = ctx.member;
+  if (!member || member.onboard_step !== STEP_WANTS) {
+    await ctx.answerCbQuery();
+    return;
+  }
+  const raw = ctx.match[1];
+  const draft = draftOf(member);
+  draft.wants = draft.wants || [];
+  if (raw === "done") {
+    await saveDraft(member.id, draft);
+    await updateMember(member.id, { onboard_step: STEP_LOCATION });
+    await ctx.answerCbQuery("Saved");
+    await showStep(ctx, member, STEP_LOCATION);
+    return;
+  }
+  if (raw === "other") {
+    draft._awaiting = "wants";
+    await saveDraft(member.id, draft);
+    await ctx.answerCbQuery("Send me what you're looking for as a message");
+    return;
+  }
+  const key = raw;
+  const idx = draft.wants.indexOf(key);
+  if (idx === -1) draft.wants.push(key);
+  else draft.wants.splice(idx, 1);
+  await saveDraft(member.id, draft);
+  await ctx.answerCbQuery();
+  await showStep(ctx, member, STEP_WANTS);
+});
+
+bot.callbackQuery("consent:yes", async (ctx) => {
+  const member = ctx.member;
+  if (!member) return;
+  const draft = draftOf(member);
+  draft.consent = true;
+  await saveDraft(member.id, draft);
+  await ctx.answerCbQuery("Thanks!");
+  await finishOnboarding(ctx, member);
+});
+
+bot.callbackQuery("consent:no", async (ctx) => {
+  const member = ctx.member;
+  if (!member) return;
+  const draft = draftOf(member);
+  draft.consent = false;
+  await saveDraft(member.id, draft);
+  await ctx.answerCbQuery("No problem.");
+  await finishOnboarding(ctx, member);
+});
+
+// Move to another team (admin)
+bot.callbackQuery(/^moveto:(\d+)$/, async (ctx) => {
+  const member = ctx.member;
+  if (!member || !isAdminMember(member.telegram_id)) {
+    await ctx.answerCbQuery("Admins only.");
+    return;
+  }
+  const teamId = parseInt(ctx.match[1], 10);
+  await moveMember(member.id, teamId);
+  await ctx.answerCbQuery("Moved.");
+  await updateMember(member.id, { team_id: teamId });
+  await showTeamStep(ctx, member);
+});
+
+// ---------- Menu callbacks ----------
+
+bot.callbackQuery("menu:profile", async (ctx) => {
+  const member = ctx.member;
+  if (!member || member.onboard_step < STEP_FINISHED) {
+    await ctx.answerCbQuery("Finish onboarding first.");
+    return;
+  }
+  const hidden = member.hidden_fields || [];
+  const lines = [
+    `*Profile:* ${member.display_name || member.first_name || "Member"}`,
+    `Username: ${member.username || "—"}`,
+    hidden.includes("bio") ? "" : `Bio: ${member.bio || "—"}`,
+    hidden.includes("interests")
+      ? ""
+      : `Interests: ${(member.interests || []).join(", ") || "—"}`,
+    hidden.includes("wants")
+      ? ""
+      : `Looking for: ${(member.wants || []).join(", ") || "—"}`,
+    hidden.includes("location")
+      ? ""
+      : `Location: ${member.country || "—"}`,
+    `Team: ${member.team_id ? "assigned" : "none yet"}`,
+  ];
+  const keyboard = InlineKeyboard.from([
+    [
+      { text: "Edit name", callback_data: "edit:name" },
+      { text: "Edit bio", callback_data: "edit:bio" },
+    ],
+    [
+      { text: "Edit interests", callback_data: "edit:interests" },
+      { text: "Edit wants", callback_data: "edit:wants" },
+    ],
+    [
+      { text: "Edit location", callback_data: "edit:location" },
+      { text: "Hide/show fields", callback_data: "edit:hide" },
+    ],
+    [{ text: "Delete my profile (/deleteme)", callback_data: "profile:delete" }],
+    [{ text: "Main menu", callback_data: "menu:main" }],
+  ]);
+  await ctx.editMessageText(lines.filter(Boolean).join("\n"), {
+    parse_mode: "Markdown",
+    reply_markup: keyboard,
+  });
+  await ctx.answerCbQuery();
+});
+
+bot.callbackQuery("menu:team", async (ctx) => {
+  const member = ctx.member;
+  if (!member || member.onboard_step < STEP_FINISHED) {
+    await ctx.answerCbQuery("Finish onboarding first.");
+    return;
+  }
+  await ctx.answerCbQuery();
+  // showTeamStep sends a new message; keep it simple
+  await showTeamStep(ctx, member);
+});
+
+bot.callbackQuery("menu:handbook", async (ctx) => {
+  await ctx.answerCbQuery();
+  const rows = sectionList().map((s) => [
+    { text: s.title, callback_data: `hb:${s.id}` },
+  ]);
+  await ctx.reply(
+    "*BuzzChat Labs Handbook* — pick a section:",
+    { parse_mode: "Markdown", reply_markup: InlineKeyboard.from(rows) }
+  );
+});
+
+bot.callbackQuery("menu:next", async (ctx) => {
+  await ctx.answerCbQuery();
+  const event = await getNextEvent();
+  if (!event) {
+    await ctx.reply(
+      "No upcoming event scheduled yet. Build Weekends run the last weekend of every month (Friday–Sunday)."
+    );
+    return;
+  }
+  await ctx.reply(
+    `*Next event: ${event.title}*\n${event.description || ""}${
+      event.theme ? `\nTheme: ${event.theme}` : ""
+    }\nDeadline: ${new Date(event.deadline).toLocaleString()}`,
+    { parse_mode: "Markdown" }
+  );
+});
+
+bot.callbackQuery("menu:find", async (ctx) => {
+  await ctx.answerCbQuery();
+  await ctx.reply("Search members by name, bio or interests:\n/find <query>");
+});
+
+bot.callbackQuery("menu:arcade", async (ctx) => {
+  await ctx.answerCbQuery();
+  await ctx.reply(
+    `Programmers Arcade: ${ARCADE_URL}`
+  );
+});
+
+bot.callbackQuery("menu:help", async (ctx) => {
+  await ctx.answerCbQuery();
+  await ctx.reply("Use /help for the full command list.");
+});
+
+bot.callbackQuery("menu:main", async (ctx) => {
+  await ctx.answerCbQuery();
+  await ctx.reply("Main menu:", { reply_markup: mainMenuKeyboard() });
+});
+
+bot.callbackQuery(/^hb:(.+)$/, async (ctx) => {
+  await ctx.answerCbQuery();
+  const section = getSection(ctx.match[1]);
+  if (!section) return;
+  for (const chunk of chunkText(section.content)) {
+    await ctx.reply(`*${section.title}*\n\n${chunk}`, {
+      parse_mode: "Markdown",
+    });
+  }
+});
+
+bot.callbackQuery(/^faq:(\d+)$/, async (ctx) => {
+  await ctx.answerCbQuery();
+  const entry = handbook.faq[parseInt(ctx.match[1], 10)];
+  if (!entry) return;
+  await ctx.reply(`*Q: ${entry.q}*\n\n${entry.a}`, { parse_mode: "Markdown" });
+});
+
+// ---------- Profile edit flow ----------
+
+bot.callbackQuery(/^edit:(.+)$/, async (ctx) => {
+  const member = ctx.member;
+  if (!member || member.onboard_step < STEP_FINISHED) {
+    await ctx.answerCbQuery("Finish onboarding first.");
+    return;
+  }
+  const field = ctx.match[1];
+  if (field === "hide") {
+    const hidden = member.hidden_fields || [];
+    const fields = [
+      ["bio", "Bio"],
+      ["interests", "Interests"],
+      ["wants", "Looking for"],
+      ["location", "Location"],
+    ];
+    const rows = fields.map(([key, label]) => [
+      {
+        text: (hidden.includes(key) ? "👁️‍🗨️ " : "🙈 ") + label,
+        callback_data: `hide:${key}`,
+      },
+    ]);
+    rows.push([{ text: "Back", callback_data: "menu:profile" }]);
+    await ctx.editMessageText("Tap a field to hide or show it on your profile:", {
+      reply_markup: InlineKeyboard.from(rows),
+    });
+    await ctx.answerCbQuery();
+    return;
+  }
+  pendingEdit.set(member.telegram_id, field);
+  await ctx.answerCbQuery(`Send me the new ${field}.`);
+  await ctx.reply(`Send me the new ${field} (or /cancel to abort).`);
+});
+
+bot.callbackQuery(/^hide:(.+)$/, async (ctx) => {
+  const member = ctx.member;
+  if (!member) return;
+  const field = ctx.match[1];
+  const hidden = member.hidden_fields || [];
+  if (hidden.includes(field)) {
+    hidden.splice(hidden.indexOf(field), 1);
+  } else {
+    hidden.push(field);
+  }
+  await updateMember(member.id, { hidden_fields: hidden });
+  await ctx.answerCbQuery("Updated.");
+  // re-render hide menu
+  const hidden2 = member.hidden_fields || [];
+  // fetch fresh
+  const fresh = await getMemberById(member.id);
+  const hh = fresh ? fresh.hidden_fields : hidden2;
+  const fields = [
+    ["bio", "Bio"],
+    ["interests", "Interests"],
+    ["wants", "Looking for"],
+    ["location", "Location"],
+  ];
+  const rows = fields.map(([key, label]) => [
+    {
+      text: (hh.includes(key) ? "👁️‍🗨️ " : "🙈 ") + label,
+      callback_data: `hide:${key}`,
+    },
+  ]);
+  rows.push([{ text: "Back", callback_data: "menu:profile" }]);
+  try {
+    await ctx.editMessageText(
+      "Tap a field to hide or show it on your profile:",
+      { reply_markup: InlineKeyboard.from(rows) }
+    );
+  } catch (_) {}
+  await ctx.answerCbQuery();
+});
+
+bot.command("cancel", async (ctx) => {
+  if (ctx.chat.type !== "private") return;
+  pendingEdit.delete(ctx.from.id);
+  await ctx.reply("Edit cancelled.");
+});
+
+bot.callbackQuery("profile:delete", async (ctx) => {
+  const member = ctx.member;
+  if (!member) return;
+  await ctx.reply(
+    "This will erase your profile and team assignment. It cannot be undone. Continue?",
+    {
+      reply_markup: InlineKeyboard.from([
+        [
+          { text: "Yes, delete everything", callback_data: "confirm:delete" },
+          { text: "Cancel", callback_data: "cancel:delete" },
+        ],
+      ]),
+    }
+  );
+  await ctx.answerCbQuery();
+});
+
+bot.callbackQuery("confirm:delete", async (ctx) => {
+  const member = ctx.member;
+  if (!member) return;
+  await deleteMember(member.id);
+  await ctx.answerCbQuery("Deleted.");
+  try {
+    await ctx.editMessageText("Your profile has been deleted.");
+  } catch (_) {}
+  await auditLog(member.id, "member_delete", "member", String(member.id));
+});
+
+bot.callbackQuery("cancel:delete", async (ctx) => {
+  await ctx.answerCbQuery("Cancelled.");
+});
+
+// ---------- Group integration ----------
+
+// Welcome new members with an "Introduce yourself" deep link.
+bot.on("message:new_chat_members", async (ctx) => {
+  if (!GROUP_CHAT_ID_NUMBER || ctx.chat.id !== GROUP_CHAT_ID_NUMBER) return;
+  const newUsers = ctx.msg.new_chat_members.filter(
+    (u) => !u.is_bot
+  );
+  if (!newUsers.length) return;
+  const names = newUsers.map((u) => u.first_name).join(", ");
+  await ctx.reply(
+    `Welcome ${names} to BuzzChat Labs! 👋\nTap below to set up your profile in a private chat with me.`,
+    {
+      reply_markup: InlineKeyboard.from([
+        [
+          {
+            text: "Introduce yourself",
+            url: `https://t.me/${BOT_USERNAME}?start=join`,
+          },
+        ],
+      ]),
+      message_thread_id: ctx.msg.message_thread_id,
+    }
+  );
+});
+
+// When the bot is added to a group, say hello.
+bot.on("my_chat_member", async (ctx) => {
+  const { chat, new_chat_member } = ctx.update.my_chat_member;
+  if (new_chat_member.status === "member" || new_chat_member.status === "administrator") {
+    await ctx.reply(
+      "BuzzChat Labs assistant here. Use /myid to get this chat's and topic ids, then set GROUP_CHAT_ID / INTRO_TOPIC_ID / TEAM_TOPIC_IDS in .env."
+    );
+  }
+});
+
+// Detect which topic a group message was posted in and map it to a team.
+// (TEAM_TOPIC_IDS in .env maps topic ids to team names.)
+bot.on("message", async (ctx) => {
+  if (ctx.chat.type === "private") return;
+  if (!ctx.msg.message_thread_id) return;
+  const team = teamForTopic(ctx.msg.message_thread_id);
+  if (team) {
+    console.log(
+      `Message in topic ${ctx.msg.message_thread_id} -> ${team}`
+    );
+  }
+});
+
+// ---------- Startup ----------
+
+async function main() {
+  if (!process.env.BOT_TOKEN) {
+    console.error("FATAL: BOT_TOKEN is not set");
+    process.exit(1);
+  }
+
+  await bot.api.setMyCommands([
+    { command: "start", description: "Open the main menu / resume onboarding" },
+    { command: "help", description: "Command list" },
+    { command: "myid", description: "Show your chat / topic ids" },
+    { command: "profile", description: "View and edit your profile" },
+    { command: "team", description: "Your team and leads" },
+    { command: "handbook", description: "Handbook sections" },
+    { command: "rules", description: "Group rules" },
+    { command: "faq", description: "Search the FAQ" },
+    { command: "next", description: "Next event" },
+    { command: "submit", description: "How to submit an entry" },
+    { command: "find", description: "Find members" },
+    { command: "arcade", description: "Open the Arcade" },
+    { command: "deleteme", description: "Delete your profile" },
+    { command: "status", description: "Admin: bot status" },
+  ]);
+
+  if (ARCADE_URL) {
+    await bot.api.setChatMenuButton({
+      type: "web_app",
+      text: "Arcade",
+      web_app: { url: ARCADE_URL },
+    });
+  }
+
+  const webhookUrl = process.env.WEBHOOK_URL;
+  if (webhookUrl) {
+    await bot.api.setWebhook(webhookUrl);
+    console.log("Webhook set to", webhookUrl);
+  } else {
+    await bot.start();
+    console.log("Polling mode (set WEBHOOK_URL for webhook mode)");
+  }
+}
+
+module.exports = { bot, main, draftOf, toggleSelection };
