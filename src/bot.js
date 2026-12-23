@@ -143,9 +143,10 @@ function skipKeyboard() {
   return InlineKeyboard.from([[{ text: "Skip", callback_data: "onboard:skip" }]]);
 }
 
-function multiSelectKeyboard(prefix, options, selected) {
+function multiSelectKeyboard(prefix, options, selected, step) {
   const selectedKeys = new Set(selected.map(optionKey));
   const rows = [];
+  if (step > 0) rows.push([{ text: "Back", callback_data: "onboard:back" }]);
   let row = [];
   for (const opt of options) {
     const on = selectedKeys.has(optionKey(opt));
@@ -187,9 +188,10 @@ const STEP_BIO = 1;
 const STEP_INTERESTS = 2;
 const STEP_WANTS = 3;
 const STEP_LOCATION = 4;
-const STEP_TEAM = 5;
-const STEP_CONSENT = 6;
-const STEP_FINISHED = 7;
+const STEP_GENDER = 5;
+const STEP_TEAM = 6;
+const STEP_CONSENT = 7;
+const STEP_FINISHED = 8;
 
 function draftOf(member) {
   const raw = member && member.draft;
@@ -221,16 +223,22 @@ async function showStep(ctx, member, step) {
   const draft = draftOf(member);
 
   if (step === STEP_NAME) {
+    const rows = [];
+    if (step > 0) rows.push([{ text: "Back", callback_data: "onboard:back" }]);
+    rows.push([{ text: "Skip", callback_data: "onboard:skip" }]);
     await ctx.reply(
       "Welcome to BuzzChat Labs! 👋\n\nLet's set up your profile (about 2 minutes, every step skippable).\n\nWhat should we call you? (preferred display name)",
-      { reply_markup: skipKeyboard() }
+      { reply_markup: InlineKeyboard.from(rows) }
     );
     return;
   }
   if (step === STEP_BIO) {
+    const rows = [];
+    if (step > 0) rows.push([{ text: "Back", callback_data: "onboard:back" }]);
+    rows.push([{ text: "Skip", callback_data: "onboard:skip" }]);
     await ctx.reply(
       "Got it. What are you building, or what do you want to learn?",
-      { reply_markup: skipKeyboard() }
+      { reply_markup: InlineKeyboard.from(rows) }
     );
     return;
   }
@@ -242,7 +250,8 @@ async function showStep(ctx, member, step) {
         reply_markup: multiSelectKeyboard(
           "int",
           INTEREST_OPTIONS,
-          selected
+          selected,
+          step
         ),
       }
     );
@@ -253,15 +262,38 @@ async function showStep(ctx, member, step) {
     await ctx.reply(
       "What do you want from the community? (tap to toggle, then Done)",
       {
-        reply_markup: multiSelectKeyboard("want", WANT_OPTIONS, selected),
+        reply_markup: multiSelectKeyboard("want", WANT_OPTIONS, selected, step),
       }
     );
     return;
   }
   if (step === STEP_LOCATION) {
+    const rows = [];
+    rows.push([{ text: "Back", callback_data: "onboard:back" }]);
+    rows.push([{ text: "Skip", callback_data: "onboard:skip" }]);
     await ctx.reply(
       "Country and university (optional, e.g. Ghana, University of Cape Coast):",
-      { reply_markup: skipKeyboard() }
+      { reply_markup: InlineKeyboard.from(rows) }
+    );
+    return;
+  }
+  if (step === STEP_GENDER) {
+    await ctx.reply(
+      "What is your gender? (optional)",
+      {
+        reply_markup: InlineKeyboard.from([
+          [
+            { text: "Woman", callback_data: "gender:woman" },
+            { text: "Man", callback_data: "gender:man" },
+            { text: "Non-binary", callback_data: "gender:non_binary" },
+          ],
+          [
+            { text: "Prefer not to say", callback_data: "gender:prefer_not_to_say" },
+            { text: "Skip", callback_data: "onboard:skip" },
+          ],
+          [{ text: "Back", callback_data: "onboard:back" }],
+        ]),
+      }
     );
     return;
   }
@@ -278,6 +310,7 @@ async function showStep(ctx, member, step) {
             { text: "Yes", callback_data: "consent:yes" },
             { text: "No", callback_data: "consent:no" },
           ],
+          [{ text: "Back", callback_data: "onboard:back" }],
         ]),
       }
     );
@@ -352,6 +385,9 @@ async function finishOnboarding(ctx, member) {
   if (draft.location) {
     updates.country = draft.location;
   }
+  if (draft.gender) {
+    updates.gender = draft.gender;
+  }
   if (Object.keys(updates).length) await updateMember(member.id, updates);
 
   await updateMember(member.id, { onboard_step: STEP_FINISHED, draft: "{}" });
@@ -366,6 +402,7 @@ async function finishOnboarding(ctx, member) {
       `Interests & skills: ${(draft.interests || []).join(", ") || "—"}`,
       `Looking for: ${(draft.wants || []).join(", ") || "—"}`,
       `Location: ${draft.location || "—"}`,
+      `Gender: ${draft.gender || "—"}`,
       `Team: ${member.team_id ? "assigned" : "—"}`,
       ``,
       "Welcome to BuzzChat Labs! 🐝",
@@ -503,6 +540,9 @@ bot.command("profile", async (ctx) => {
     hidden.includes("location")
       ? ""
       : `Location: ${member.country || "—"}`,
+    hidden.includes("gender")
+      ? ""
+      : `Gender: ${member.gender || "—"}`,
     `Team: ${member.team_id ? "assigned" : "none yet"}`,
   ];
   const keyboard = InlineKeyboard.from([
@@ -516,6 +556,9 @@ bot.command("profile", async (ctx) => {
     ],
     [
       { text: "Edit location", callback_data: "edit:location" },
+      { text: "Edit gender", callback_data: "edit:gender" },
+    ],
+    [
       { text: "Hide/show fields", callback_data: "edit:hide" },
     ],
     [{ text: "Delete my profile (/deleteme)", callback_data: "profile:delete" }],
@@ -1159,6 +1202,23 @@ bot.callbackQuery("onboard:skip", async (ctx) => {
   }
 });
 
+bot.callbackQuery("onboard:back", async (ctx) => {
+  const member = ctx.member;
+  if (!member) {
+    await answerCbQuerySafe(ctx,);
+    return;
+  }
+  await answerCbQuerySafe(ctx,);
+  try {
+    const newStep = Math.max(0, member.onboard_step - 1);
+    await updateMember(member.id, { onboard_step: newStep });
+    await showStep(ctx, member, newStep);
+  } catch (err) {
+    console.error("onboard:back error:", err);
+    await ctx.reply("Something went wrong. Try /start again.");
+  }
+});
+
 bot.callbackQuery("onboard:next", async (ctx) => {
   const member = ctx.member;
   if (!member) {
@@ -1283,6 +1343,39 @@ bot.callbackQuery("consent:no", async (ctx) => {
   }
 });
 
+bot.callbackQuery(/^gender:(.+)$/, async (ctx) => {
+  const member = ctx.member;
+  if (!member) {
+    await answerCbQuerySafe(ctx,);
+    return;
+  }
+  await answerCbQuerySafe(ctx,);
+  try {
+    const gender = ctx.match[1];
+    const value = gender === "prefer_not_to_say" ? null : gender;
+    if (member.onboard_step >= STEP_FINISHED) {
+      await updateMember(member.id, { gender: value });
+      try {
+        await ctx.editMessageText(
+          `Gender updated. ${value || "—"}`,
+          { reply_markup: InlineKeyboard.from([[{ text: "Back to profile", callback_data: "menu:profile" }]]) }
+        );
+      } catch (e) {
+        await ctx.reply(`Gender updated to ${value || "—"}.`);
+      }
+      return;
+    }
+    const draft = draftOf(member);
+    draft.gender = value;
+    await saveDraft(member.id, draft);
+    await updateMember(member.id, { onboard_step: STEP_TEAM });
+    await showStep(ctx, member, STEP_TEAM);
+  } catch (err) {
+    console.error("gender: error:", err);
+    await ctx.reply("Something went wrong. Try /start again.");
+  }
+});
+
 // Move to another team (admin)
 bot.callbackQuery(/^moveto:(\d+)$/, async (ctx) => {
   const member = ctx.member;
@@ -1330,6 +1423,9 @@ bot.callbackQuery("menu:profile", async (ctx) => {
       hidden.includes("location")
         ? ""
         : `Location: ${member.country || "—"}`,
+      hidden.includes("gender")
+        ? ""
+        : `Gender: ${member.gender || "—"}`,
       `Team: ${member.team_id ? "assigned" : "none yet"}`,
     ];
     const keyboard = InlineKeyboard.from([
@@ -1343,6 +1439,9 @@ bot.callbackQuery("menu:profile", async (ctx) => {
       ],
       [
         { text: "Edit location", callback_data: "edit:location" },
+        { text: "Edit gender", callback_data: "edit:gender" },
+      ],
+      [
         { text: "Hide/show fields", callback_data: "edit:hide" },
       ],
       [{ text: "Delete my profile (/deleteme)", callback_data: "profile:delete" }],
@@ -1464,6 +1563,7 @@ bot.callbackQuery(/^edit:(.+)$/, async (ctx) => {
       ["interests", "Interests"],
       ["wants", "Looking for"],
       ["location", "Location"],
+      ["gender", "Gender"],
     ];
     const rows = fields.map(([key, label]) => [
       {
@@ -1474,6 +1574,23 @@ bot.callbackQuery(/^edit:(.+)$/, async (ctx) => {
     rows.push([{ text: "Back", callback_data: "menu:profile" }]);
     await ctx.editMessageText("Tap a field to hide or show it on your profile:", {
       reply_markup: InlineKeyboard.from(rows),
+    });
+    await answerCbQuerySafe(ctx,);
+    return;
+  }
+  if (field === "gender") {
+    await ctx.editMessageText("Choose your gender:", {
+      reply_markup: InlineKeyboard.from([
+        [
+          { text: "Woman", callback_data: "gender:woman" },
+          { text: "Man", callback_data: "gender:man" },
+          { text: "Non-binary", callback_data: "gender:non_binary" },
+        ],
+        [
+          { text: "Prefer not to say", callback_data: "gender:prefer_not_to_say" },
+          { text: "Back", callback_data: "menu:profile" },
+        ],
+      ]),
     });
     await answerCbQuerySafe(ctx,);
     return;
@@ -1507,6 +1624,7 @@ bot.callbackQuery(/^hide:(.+)$/, async (ctx) => {
       ["interests", "Interests"],
       ["wants", "Looking for"],
       ["location", "Location"],
+      ["gender", "Gender"],
     ];
     const rows = fields.map(([key, label]) => [
       {
@@ -1594,7 +1712,7 @@ bot.on("my_chat_member", async (ctx) => {
   const { chat, new_chat_member } = ctx.update.my_chat_member;
   if (new_chat_member.status === "member" || new_chat_member.status === "administrator") {
     await ctx.reply(
-      "BuzzChat Labs assistant here. Use /myid to get this chat's and topic ids, then set GROUP_CHAT_ID / INTRO_TOPIC_ID / TEAM_TOPIC_IDS in .env."
+      "Hi! I'm the BuzzChat Labs assistant. 👋\n\nI help members set up their profiles, find teammates, and stay connected. Each member should start me in a private chat to introduce themselves and join a team.\n\nOrganisers: use /myid privately to get this group's chat and topic IDs, then add them to the bot's environment variables."
     );
   }
 });

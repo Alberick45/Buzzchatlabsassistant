@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS members (
   wants TEXT[] DEFAULT '{}',   -- collaborators, mentors, learning
   country TEXT,
   university TEXT,
+  gender TEXT,            -- gender (optional)
   team_id INTEGER REFERENCES teams(id),
   onboard_step INTEGER DEFAULT 0, -- 0 = not started, N = finished onboarding
   hidden_fields TEXT[] DEFAULT '{}', -- fields the member asked to hide
@@ -101,3 +102,5 @@ CREATE INDEX IF NOT EXISTS idx_submissions_event_id ON submissions(event_id);
 
 -- Add draft column to existing members tables (idempotent).
 ALTER TABLE members ADD COLUMN IF NOT EXISTS draft JSONB DEFAULT '{}';
+-- Add gender column to existing members tables (idempotent).
+ALTER TABLE members ADD COLUMN IF NOT EXISTS gender TEXT;
