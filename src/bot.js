@@ -121,13 +121,14 @@ function skipKeyboard() {
 }
 
 function multiSelectKeyboard(prefix, options, selected) {
+  const selectedKeys = new Set(selected.map(optionKey));
   const rows = [];
   let row = [];
   for (const opt of options) {
-    const on = selected.includes(opt);
+    const on = selectedKeys.has(optionKey(opt));
     row.push({
       text: (on ? "✓ " : "") + opt,
-      callback_data: `${prefix}:${opt.toLowerCase().replace(/[^a-z0-9]+/g, "_")}`,
+      callback_data: `${prefix}:${optionKey(opt)}`,
     });
     if (row.length === 2) {
       rows.push(row);
@@ -758,18 +759,34 @@ function textArray(text) {
 
 bot.callbackQuery("onboard:skip", async (ctx) => {
   const member = ctx.member;
-  if (!member) return;
-  await updateMember(member.id, { onboard_step: member.onboard_step + 1 });
+  if (!member) {
+    await ctx.answerCbQuery();
+    return;
+  }
   await ctx.answerCbQuery();
-  await showStep(ctx, member, member.onboard_step + 1);
+  try {
+    await updateMember(member.id, { onboard_step: member.onboard_step + 1 });
+    await showStep(ctx, member, member.onboard_step + 1);
+  } catch (err) {
+    console.error("onboard:skip error:", err);
+    await ctx.reply("Something went wrong. Try /start again.");
+  }
 });
 
 bot.callbackQuery("onboard:next", async (ctx) => {
   const member = ctx.member;
-  if (!member) return;
-  await updateMember(member.id, { onboard_step: STEP_CONSENT });
+  if (!member) {
+    await ctx.answerCbQuery();
+    return;
+  }
   await ctx.answerCbQuery();
-  await showStep(ctx, member, STEP_CONSENT);
+  try {
+    await updateMember(member.id, { onboard_step: STEP_CONSENT });
+    await showStep(ctx, member, STEP_CONSENT);
+  } catch (err) {
+    console.error("onboard:next error:", err);
+    await ctx.reply("Something went wrong. Try /start again.");
+  }
 });
 
 bot.callbackQuery(/^int:(.+)$/, async (ctx) => {
@@ -778,31 +795,35 @@ bot.callbackQuery(/^int:(.+)$/, async (ctx) => {
     await ctx.answerCbQuery();
     return;
   }
-  const raw = ctx.match[1];
-  const draft = draftOf(member);
-  draft.interests = draft.interests || [];
-  if (raw === "done") {
-    await saveDraft(member.id, draft);
-    await updateMember(member.id, { onboard_step: STEP_WANTS });
-    await ctx.answerCbQuery("Saved");
-    await showStep(ctx, member, STEP_WANTS);
-    return;
-  }
-  if (raw === "other") {
-    await ctx.answerCbQuery("Send me the skill as a message");
-    // signal free text: set a marker in draft so next text goes to interests
-    draft._awaiting = "interests";
-    await saveDraft(member.id, draft);
-    return;
-  }
-  const key = raw;
-  const idx = draft.interests.indexOf(key);
-  if (idx === -1) draft.interests.push(key);
-  else draft.interests.splice(idx, 1);
-  await saveDraft(member.id, draft);
   await ctx.answerCbQuery();
-  // re-render current step
-  await showStep(ctx, member, STEP_INTERESTS);
+  try {
+    const raw = ctx.match[1];
+    const draft = draftOf(member);
+    draft.interests = draft.interests || [];
+    if (raw === "done") {
+      await saveDraft(member.id, draft);
+      await updateMember(member.id, { onboard_step: STEP_WANTS });
+      await showStep(ctx, member, STEP_WANTS);
+      return;
+    }
+    if (raw === "other") {
+      // signal free text: set a marker in draft so next text goes to interests
+      draft._awaiting = "interests";
+      await saveDraft(member.id, draft);
+      await ctx.reply("Send me the skill as a message.");
+      return;
+    }
+    const key = raw;
+    const idx = draft.interests.indexOf(key);
+    if (idx === -1) draft.interests.push(key);
+    else draft.interests.splice(idx, 1);
+    await saveDraft(member.id, draft);
+    // re-render current step
+    await showStep(ctx, member, STEP_INTERESTS);
+  } catch (err) {
+    console.error("int: error:", err);
+    await ctx.reply("Something went wrong. Try /start again.");
+  }
 });
 
 bot.callbackQuery(/^want:(.+)$/, async (ctx) => {
@@ -811,63 +832,92 @@ bot.callbackQuery(/^want:(.+)$/, async (ctx) => {
     await ctx.answerCbQuery();
     return;
   }
-  const raw = ctx.match[1];
-  const draft = draftOf(member);
-  draft.wants = draft.wants || [];
-  if (raw === "done") {
-    await saveDraft(member.id, draft);
-    await updateMember(member.id, { onboard_step: STEP_LOCATION });
-    await ctx.answerCbQuery("Saved");
-    await showStep(ctx, member, STEP_LOCATION);
-    return;
-  }
-  if (raw === "other") {
-    draft._awaiting = "wants";
-    await saveDraft(member.id, draft);
-    await ctx.answerCbQuery("Send me what you're looking for as a message");
-    return;
-  }
-  const key = raw;
-  const idx = draft.wants.indexOf(key);
-  if (idx === -1) draft.wants.push(key);
-  else draft.wants.splice(idx, 1);
-  await saveDraft(member.id, draft);
   await ctx.answerCbQuery();
-  await showStep(ctx, member, STEP_WANTS);
+  try {
+    const raw = ctx.match[1];
+    const draft = draftOf(member);
+    draft.wants = draft.wants || [];
+    if (raw === "done") {
+      await saveDraft(member.id, draft);
+      await updateMember(member.id, { onboard_step: STEP_LOCATION });
+      await showStep(ctx, member, STEP_LOCATION);
+      return;
+    }
+    if (raw === "other") {
+      draft._awaiting = "wants";
+      await saveDraft(member.id, draft);
+      await ctx.reply("Send me what you're looking for as a message.");
+      return;
+    }
+    const key = raw;
+    const idx = draft.wants.indexOf(key);
+    if (idx === -1) draft.wants.push(key);
+    else draft.wants.splice(idx, 1);
+    await saveDraft(member.id, draft);
+    await showStep(ctx, member, STEP_WANTS);
+  } catch (err) {
+    console.error("want: error:", err);
+    await ctx.reply("Something went wrong. Try /start again.");
+  }
 });
 
 bot.callbackQuery("consent:yes", async (ctx) => {
   const member = ctx.member;
-  if (!member) return;
-  const draft = draftOf(member);
-  draft.consent = true;
-  await saveDraft(member.id, draft);
+  if (!member) {
+    await ctx.answerCbQuery();
+    return;
+  }
   await ctx.answerCbQuery("Thanks!");
-  await finishOnboarding(ctx, member);
+  try {
+    const draft = draftOf(member);
+    draft.consent = true;
+    await saveDraft(member.id, draft);
+    await finishOnboarding(ctx, member);
+  } catch (err) {
+    console.error("consent:yes error:", err);
+    await ctx.reply("Something went wrong. Try /start again.");
+  }
 });
 
 bot.callbackQuery("consent:no", async (ctx) => {
   const member = ctx.member;
-  if (!member) return;
-  const draft = draftOf(member);
-  draft.consent = false;
-  await saveDraft(member.id, draft);
+  if (!member) {
+    await ctx.answerCbQuery();
+    return;
+  }
   await ctx.answerCbQuery("No problem.");
-  await finishOnboarding(ctx, member);
+  try {
+    const draft = draftOf(member);
+    draft.consent = false;
+    await saveDraft(member.id, draft);
+    await finishOnboarding(ctx, member);
+  } catch (err) {
+    console.error("consent:no error:", err);
+    await ctx.reply("Something went wrong. Try /start again.");
+  }
 });
 
 // Move to another team (admin)
 bot.callbackQuery(/^moveto:(\d+)$/, async (ctx) => {
   const member = ctx.member;
-  if (!member || !isAdminMember(member.telegram_id)) {
+  if (!member) {
+    await ctx.answerCbQuery();
+    return;
+  }
+  if (!isAdminMember(member.telegram_id)) {
     await ctx.answerCbQuery("Admins only.");
     return;
   }
-  const teamId = parseInt(ctx.match[1], 10);
-  await moveMember(member.id, teamId);
   await ctx.answerCbQuery("Moved.");
-  await updateMember(member.id, { team_id: teamId });
-  await showTeamStep(ctx, member);
+  try {
+    const teamId = parseInt(ctx.match[1], 10);
+    await moveMember(member.id, teamId);
+    await updateMember(member.id, { team_id: teamId });
+    await showTeamStep(ctx, member);
+  } catch (err) {
+    console.error("moveto error:", err);
+    await ctx.reply("Something went wrong moving teams.");
+  }
 });
 
 // ---------- Menu callbacks ----------
@@ -878,43 +928,48 @@ bot.callbackQuery("menu:profile", async (ctx) => {
     await ctx.answerCbQuery("Finish onboarding first.");
     return;
   }
-  const hidden = member.hidden_fields || [];
-  const lines = [
-    `*Profile:* ${member.display_name || member.first_name || "Member"}`,
-    `Username: ${member.username || "—"}`,
-    hidden.includes("bio") ? "" : `Bio: ${member.bio || "—"}`,
-    hidden.includes("interests")
-      ? ""
-      : `Interests: ${(member.interests || []).join(", ") || "—"}`,
-    hidden.includes("wants")
-      ? ""
-      : `Looking for: ${(member.wants || []).join(", ") || "—"}`,
-    hidden.includes("location")
-      ? ""
-      : `Location: ${member.country || "—"}`,
-    `Team: ${member.team_id ? "assigned" : "none yet"}`,
-  ];
-  const keyboard = InlineKeyboard.from([
-    [
-      { text: "Edit name", callback_data: "edit:name" },
-      { text: "Edit bio", callback_data: "edit:bio" },
-    ],
-    [
-      { text: "Edit interests", callback_data: "edit:interests" },
-      { text: "Edit wants", callback_data: "edit:wants" },
-    ],
-    [
-      { text: "Edit location", callback_data: "edit:location" },
-      { text: "Hide/show fields", callback_data: "edit:hide" },
-    ],
-    [{ text: "Delete my profile (/deleteme)", callback_data: "profile:delete" }],
-    [{ text: "Main menu", callback_data: "menu:main" }],
-  ]);
-  await ctx.editMessageText(lines.filter(Boolean).join("\n"), {
-    parse_mode: "Markdown",
-    reply_markup: keyboard,
-  });
   await ctx.answerCbQuery();
+  try {
+    const hidden = member.hidden_fields || [];
+    const lines = [
+      `*Profile:* ${member.display_name || member.first_name || "Member"}`,
+      `Username: ${member.username || "—"}`,
+      hidden.includes("bio") ? "" : `Bio: ${member.bio || "—"}`,
+      hidden.includes("interests")
+        ? ""
+        : `Interests: ${(member.interests || []).join(", ") || "—"}`,
+      hidden.includes("wants")
+        ? ""
+        : `Looking for: ${(member.wants || []).join(", ") || "—"}`,
+      hidden.includes("location")
+        ? ""
+        : `Location: ${member.country || "—"}`,
+      `Team: ${member.team_id ? "assigned" : "none yet"}`,
+    ];
+    const keyboard = InlineKeyboard.from([
+      [
+        { text: "Edit name", callback_data: "edit:name" },
+        { text: "Edit bio", callback_data: "edit:bio" },
+      ],
+      [
+        { text: "Edit interests", callback_data: "edit:interests" },
+        { text: "Edit wants", callback_data: "edit:wants" },
+      ],
+      [
+        { text: "Edit location", callback_data: "edit:location" },
+        { text: "Hide/show fields", callback_data: "edit:hide" },
+      ],
+      [{ text: "Delete my profile (/deleteme)", callback_data: "profile:delete" }],
+      [{ text: "Main menu", callback_data: "menu:main" }],
+    ]);
+    await ctx.editMessageText(lines.filter(Boolean).join("\n"), {
+      parse_mode: "Markdown",
+      reply_markup: keyboard,
+    });
+  } catch (err) {
+    console.error("menu:profile error:", err);
+    await ctx.reply("Something went wrong loading your profile.");
+  }
 });
 
 bot.callbackQuery("menu:team", async (ctx) => {
@@ -924,8 +979,12 @@ bot.callbackQuery("menu:team", async (ctx) => {
     return;
   }
   await ctx.answerCbQuery();
-  // showTeamStep sends a new message; keep it simple
-  await showTeamStep(ctx, member);
+  try {
+    await showTeamStep(ctx, member);
+  } catch (err) {
+    console.error("menu:team error:", err);
+    await ctx.reply("Something went wrong loading your team.");
+  }
 });
 
 bot.callbackQuery("menu:handbook", async (ctx) => {
@@ -1033,41 +1092,44 @@ bot.callbackQuery(/^edit:(.+)$/, async (ctx) => {
 
 bot.callbackQuery(/^hide:(.+)$/, async (ctx) => {
   const member = ctx.member;
-  if (!member) return;
-  const field = ctx.match[1];
-  const hidden = member.hidden_fields || [];
-  if (hidden.includes(field)) {
-    hidden.splice(hidden.indexOf(field), 1);
-  } else {
-    hidden.push(field);
+  if (!member) {
+    await ctx.answerCbQuery();
+    return;
   }
-  await updateMember(member.id, { hidden_fields: hidden });
   await ctx.answerCbQuery("Updated.");
-  // re-render hide menu
-  const hidden2 = member.hidden_fields || [];
-  // fetch fresh
-  const fresh = await getMemberById(member.id);
-  const hh = fresh ? fresh.hidden_fields : hidden2;
-  const fields = [
-    ["bio", "Bio"],
-    ["interests", "Interests"],
-    ["wants", "Looking for"],
-    ["location", "Location"],
-  ];
-  const rows = fields.map(([key, label]) => [
-    {
-      text: (hh.includes(key) ? "👁️‍🗨️ " : "🙈 ") + label,
-      callback_data: `hide:${key}`,
-    },
-  ]);
-  rows.push([{ text: "Back", callback_data: "menu:profile" }]);
   try {
+    const field = ctx.match[1];
+    const hidden = member.hidden_fields || [];
+    if (hidden.includes(field)) {
+      hidden.splice(hidden.indexOf(field), 1);
+    } else {
+      hidden.push(field);
+    }
+    await updateMember(member.id, { hidden_fields: hidden });
+    // re-render hide menu with fresh data
+    const fresh = await getMemberById(member.id);
+    const hh = fresh ? fresh.hidden_fields : hidden;
+    const fields = [
+      ["bio", "Bio"],
+      ["interests", "Interests"],
+      ["wants", "Looking for"],
+      ["location", "Location"],
+    ];
+    const rows = fields.map(([key, label]) => [
+      {
+        text: (hh.includes(key) ? "👁️‍🗨️ " : "🙈 ") + label,
+        callback_data: `hide:${key}`,
+      },
+    ]);
+    rows.push([{ text: "Back", callback_data: "menu:profile" }]);
     await ctx.editMessageText(
       "Tap a field to hide or show it on your profile:",
       { reply_markup: InlineKeyboard.from(rows) }
     );
-  } catch (_) {}
-  await ctx.answerCbQuery();
+  } catch (err) {
+    console.error("hide: error:", err);
+    await ctx.reply("Something went wrong updating visibility.");
+  }
 });
 
 bot.command("cancel", async (ctx) => {
