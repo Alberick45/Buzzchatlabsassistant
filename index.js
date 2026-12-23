@@ -21,9 +21,20 @@ const PORT = parseInt(process.env.PORT || "10000", 10);
 
   if (process.env.WEBHOOK_URL) {
     // Webhook mode (Render production) — express receives updates.
-    app.use(webhookCallback(bot));
+    // Only POST to "/" is a Telegram update; GET /health is uptime checks.
+    app.post(
+      "/",
+      webhookCallback(bot, {
+        onError: (err) => console.error("webhook update error:", err),
+      })
+    );
     app.get("/health", (_req, res) => {
       res.json({ ok: true, service: "buzzchat-labs-assistant" });
+    });
+    // Express JSON parse error handler.
+    app.use((err, _req, res, _next) => {
+      console.error("express error:", err);
+      res.status(400).send("bad request");
     });
     app.listen(PORT, () => {
       console.log(`BuzzChat Labs assistant listening on port ${PORT}`);

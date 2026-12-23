@@ -81,6 +81,20 @@ function rateLimited(userId) {
   return false;
 }
 
+/* Safely answer a callback query. Falls back to the raw API method if
+   grammy's convenience method is missing on the context. */
+async function answerCbQuerySafe(ctx, ...args) {
+  try {
+    if (typeof ctx.answerCbQuery === "function") {
+      return await ctx.answerCbQuery(...args);
+    }
+  } catch (_) {}
+  const cq = ctx.callbackQuery || ctx.update?.callback_query;
+  if (cq) {
+    return await ctx.api.answerCallbackQuery(cq.id);
+  }
+}
+
 function isAdmin(ctx) {
   const from = ctx.from;
   if (!from) return false;
@@ -759,10 +773,10 @@ function textArray(text) {
 bot.callbackQuery("onboard:skip", async (ctx) => {
   const member = ctx.member;
   if (!member) {
-    await ctx.answerCbQuery();
+    await answerCbQuerySafe(ctx,);
     return;
   }
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx,);
   try {
     await updateMember(member.id, { onboard_step: member.onboard_step + 1 });
     await showStep(ctx, member, member.onboard_step + 1);
@@ -775,10 +789,10 @@ bot.callbackQuery("onboard:skip", async (ctx) => {
 bot.callbackQuery("onboard:next", async (ctx) => {
   const member = ctx.member;
   if (!member) {
-    await ctx.answerCbQuery();
+    await answerCbQuerySafe(ctx,);
     return;
   }
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx,);
   try {
     await updateMember(member.id, { onboard_step: STEP_CONSENT });
     await showStep(ctx, member, STEP_CONSENT);
@@ -791,10 +805,10 @@ bot.callbackQuery("onboard:next", async (ctx) => {
 bot.callbackQuery(/^int:(.+)$/, async (ctx) => {
   const member = ctx.member;
   if (!member || member.onboard_step !== STEP_INTERESTS) {
-    await ctx.answerCbQuery();
+    await answerCbQuerySafe(ctx,);
     return;
   }
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx,);
   try {
     const raw = ctx.match[1];
     const draft = draftOf(member);
@@ -828,10 +842,10 @@ bot.callbackQuery(/^int:(.+)$/, async (ctx) => {
 bot.callbackQuery(/^want:(.+)$/, async (ctx) => {
   const member = ctx.member;
   if (!member || member.onboard_step !== STEP_WANTS) {
-    await ctx.answerCbQuery();
+    await answerCbQuerySafe(ctx,);
     return;
   }
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx,);
   try {
     const raw = ctx.match[1];
     const draft = draftOf(member);
@@ -863,10 +877,10 @@ bot.callbackQuery(/^want:(.+)$/, async (ctx) => {
 bot.callbackQuery("consent:yes", async (ctx) => {
   const member = ctx.member;
   if (!member) {
-    await ctx.answerCbQuery();
+    await answerCbQuerySafe(ctx,);
     return;
   }
-  await ctx.answerCbQuery("Thanks!");
+  await answerCbQuerySafe(ctx,"Thanks!");
   try {
     const draft = draftOf(member);
     draft.consent = true;
@@ -881,10 +895,10 @@ bot.callbackQuery("consent:yes", async (ctx) => {
 bot.callbackQuery("consent:no", async (ctx) => {
   const member = ctx.member;
   if (!member) {
-    await ctx.answerCbQuery();
+    await answerCbQuerySafe(ctx,);
     return;
   }
-  await ctx.answerCbQuery("No problem.");
+  await answerCbQuerySafe(ctx,"No problem.");
   try {
     const draft = draftOf(member);
     draft.consent = false;
@@ -900,14 +914,14 @@ bot.callbackQuery("consent:no", async (ctx) => {
 bot.callbackQuery(/^moveto:(\d+)$/, async (ctx) => {
   const member = ctx.member;
   if (!member) {
-    await ctx.answerCbQuery();
+    await answerCbQuerySafe(ctx,);
     return;
   }
   if (!isAdminMember(member.telegram_id)) {
-    await ctx.answerCbQuery("Admins only.");
+    await answerCbQuerySafe(ctx,"Admins only.");
     return;
   }
-  await ctx.answerCbQuery("Moved.");
+  await answerCbQuerySafe(ctx,"Moved.");
   try {
     const teamId = parseInt(ctx.match[1], 10);
     await moveMember(member.id, teamId);
@@ -924,10 +938,10 @@ bot.callbackQuery(/^moveto:(\d+)$/, async (ctx) => {
 bot.callbackQuery("menu:profile", async (ctx) => {
   const member = ctx.member;
   if (!member || member.onboard_step < STEP_FINISHED) {
-    await ctx.answerCbQuery("Finish onboarding first.");
+    await answerCbQuerySafe(ctx,"Finish onboarding first.");
     return;
   }
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx,);
   try {
     const hidden = member.hidden_fields || [];
     const lines = [
@@ -973,10 +987,10 @@ bot.callbackQuery("menu:profile", async (ctx) => {
 bot.callbackQuery("menu:team", async (ctx) => {
   const member = ctx.member;
   if (!member || member.onboard_step < STEP_FINISHED) {
-    await ctx.answerCbQuery("Finish onboarding first.");
+    await answerCbQuerySafe(ctx,"Finish onboarding first.");
     return;
   }
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx,);
   try {
     await showTeamStep(ctx, member);
   } catch (err) {
@@ -986,7 +1000,7 @@ bot.callbackQuery("menu:team", async (ctx) => {
 });
 
 bot.callbackQuery("menu:handbook", async (ctx) => {
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx,);
   const rows = sectionList().map((s) => [
     { text: s.title, callback_data: `hb:${s.id}` },
   ]);
@@ -997,7 +1011,7 @@ bot.callbackQuery("menu:handbook", async (ctx) => {
 });
 
 bot.callbackQuery("menu:next", async (ctx) => {
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx,);
   const event = await getNextEvent();
   if (!event) {
     await ctx.reply(
@@ -1014,29 +1028,29 @@ bot.callbackQuery("menu:next", async (ctx) => {
 });
 
 bot.callbackQuery("menu:find", async (ctx) => {
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx,);
   await ctx.reply("Search members by name, bio or interests:\n/find <query>");
 });
 
 bot.callbackQuery("menu:arcade", async (ctx) => {
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx,);
   await ctx.reply(
     `Programmers Arcade: ${ARCADE_URL}`
   );
 });
 
 bot.callbackQuery("menu:help", async (ctx) => {
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx,);
   await ctx.reply("Use /help for the full command list.");
 });
 
 bot.callbackQuery("menu:main", async (ctx) => {
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx,);
   await ctx.reply("Main menu:", { reply_markup: mainMenuKeyboard() });
 });
 
 bot.callbackQuery(/^hb:(.+)$/, async (ctx) => {
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx,);
   try {
     const section = getSection(ctx.match[1]);
     if (!section) return;
@@ -1050,7 +1064,7 @@ bot.callbackQuery(/^hb:(.+)$/, async (ctx) => {
 });
 
 bot.callbackQuery(/^faq:(\d+)$/, async (ctx) => {
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx,);
   try {
     const entry = handbook.faq[parseInt(ctx.match[1], 10)];
     if (!entry) return;
@@ -1066,7 +1080,7 @@ bot.callbackQuery(/^faq:(\d+)$/, async (ctx) => {
 bot.callbackQuery(/^edit:(.+)$/, async (ctx) => {
   const member = ctx.member;
   if (!member || member.onboard_step < STEP_FINISHED) {
-    await ctx.answerCbQuery("Finish onboarding first.");
+    await answerCbQuerySafe(ctx,"Finish onboarding first.");
     return;
   }
   const field = ctx.match[1];
@@ -1088,21 +1102,21 @@ bot.callbackQuery(/^edit:(.+)$/, async (ctx) => {
     await ctx.editMessageText("Tap a field to hide or show it on your profile:", {
       reply_markup: InlineKeyboard.from(rows),
     });
-    await ctx.answerCbQuery();
+    await answerCbQuerySafe(ctx,);
     return;
   }
   pendingEdit.set(member.telegram_id, field);
-  await ctx.answerCbQuery(`Send me the new ${field}.`);
+  await answerCbQuerySafe(ctx,`Send me the new ${field}.`);
   await ctx.reply(`Send me the new ${field} (or /cancel to abort).`);
 });
 
 bot.callbackQuery(/^hide:(.+)$/, async (ctx) => {
   const member = ctx.member;
   if (!member) {
-    await ctx.answerCbQuery();
+    await answerCbQuerySafe(ctx,);
     return;
   }
-  await ctx.answerCbQuery("Updated.");
+  await answerCbQuerySafe(ctx,"Updated.");
   try {
     const field = ctx.match[1];
     const hidden = member.hidden_fields || [];
@@ -1158,14 +1172,14 @@ bot.callbackQuery("profile:delete", async (ctx) => {
       ]),
     }
   );
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx,);
 });
 
 bot.callbackQuery("confirm:delete", async (ctx) => {
   const member = ctx.member;
   if (!member) return;
   await deleteMember(member.id);
-  await ctx.answerCbQuery("Deleted.");
+  await answerCbQuerySafe(ctx,"Deleted.");
   try {
     await ctx.editMessageText("Your profile has been deleted.");
   } catch (_) {}
@@ -1173,7 +1187,7 @@ bot.callbackQuery("confirm:delete", async (ctx) => {
 });
 
 bot.callbackQuery("cancel:delete", async (ctx) => {
-  await ctx.answerCbQuery("Cancelled.");
+  await answerCbQuerySafe(ctx,"Cancelled.");
 });
 
 // ---------- Group integration ----------
