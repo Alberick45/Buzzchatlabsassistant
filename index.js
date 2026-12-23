@@ -37,7 +37,11 @@ app.get("/health", (_req, res) => {
     console.log(`BuzzChat Labs assistant listening on port ${PORT}`);
   });
 
-  if (!process.env.WEBHOOK_URL) {
+  if (process.env.WEBHOOK_URL) {
+    // Manual webhook mode needs botInfo initialized.
+    await bot.init();
+    console.log("Bot initialized for webhook mode.");
+  } else {
     void bot.start().then(() => {
       console.log("Polling mode (set WEBHOOK_URL for webhook mode)");
     });
