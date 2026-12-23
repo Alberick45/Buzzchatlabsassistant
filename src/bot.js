@@ -43,6 +43,7 @@ const {
   getStats,
   exportMembersCSV,
   getAuditLog,
+  sql,
 } = require("./db");
 const { getSection, sectionList, chunkText, searchFaq, handbook } = require("./handbook");
 
@@ -461,7 +462,7 @@ bot.command("help", async (ctx) => {
     "/submit — How to submit a Build-Off entry",
     "/find <name> — Find members",
     "",
-    "Admins: /status /who /viewteam /unassigned /move /setlead /broadcast /stats /export",
+    "Admins: /status /who /viewteam /unassigned /move /setlead /addteam /broadcast /stats /export",
   ].join("\n");
   await ctx.reply(text, { parse_mode: "Markdown" });
 });
@@ -753,10 +754,20 @@ bot.command("who", async (ctx) => {
     `Onboarding: ${detail.onboard_step >= 7 ? "finished" : "in progress"}`,
     detail.bio ? `Bio: ${detail.bio}` : "",
     detail.country || detail.university
-      ? `    Location: ${detail.country || ""} ${detail.university || ""}`.trim()
+      ? `Location: ${detail.country || ""} ${detail.university || ""}`.trim()
       : "",
   ];
-  await ctx.reply(lines.filter(Boolean).join("\n"));
+  const rows = [];
+  for (let i = 1; i <= 5; i++) {
+    rows.push([
+      { text: `Move → Team ${i}`, callback_data: `action:move:${detail.id}:${i}` },
+      { text: `Lead → Team ${i}`, callback_data: `action:setlead:${detail.id}:${i}` },
+    ]);
+  }
+  rows.push([{ text: "Close", callback_data: `action:close:${detail.id}` }]);
+  await ctx.reply(lines.filter(Boolean).join("\n"), {
+    reply_markup: InlineKeyboard.from(rows),
+  });
 });
 
 /* /viewteam <1-5> — show team members, leads, active count (admin). */
@@ -882,6 +893,37 @@ bot.command("setlead", async (ctx) => {
   );
 });
 
+/* /addteam <name> — create a new team (admin). */
+bot.command("addteam", async (ctx) => {
+  if (!requireAdmin(ctx)) {
+    await ctx.reply("Admins only.");
+    return;
+  }
+  const name = (ctx.match ? ctx.match.trim() : "").replace(/^team\s+/i, "");
+  if (!name) {
+    await ctx.reply("Usage: /addteam <name>");
+    return;
+  }
+  try {
+    const existing = await getTeamByName(name);
+    if (existing) {
+      await ctx.reply(`Team "${name}" already exists (id ${existing.id}).`);
+      return;
+    }
+    const rows = await sql.query(
+      `INSERT INTO teams (name, description) VALUES ($1, $2) RETURNING *`,
+      [name, `BuzzChat Labs ${name}`]
+    );
+    await auditLog(ctx.from.id, "add_team", "team", String(rows[0].id), {
+      name,
+    });
+    await ctx.reply(`Created team "${name}" (id ${rows[0].id}).`);
+  } catch (err) {
+    console.error("addteam error:", err);
+    await ctx.reply("Something went wrong creating the team.");
+  }
+});
+
 /* /broadcast <team|all> <message> — broadcast to a team or everyone. */
 bot.command("broadcast", async (ctx) => {
   if (!requireAdmin(ctx)) {
@@ -963,6 +1005,63 @@ bot.command("export", async (ctx) => {
     { caption: "BuzzChat Labs member export" }
   );
   await auditLog(ctx.from.id, "export_members", "members", "all");
+});
+
+/* Action buttons from /who: move to team, set lead, close. */
+bot.callbackQuery(/^action:(move|setlead|close):(\d+):?(\d*)$/, async (ctx) => {
+  if (!requireAdmin(ctx)) {
+    await ctx.answerCbQuery("Admins only.");
+    return;
+  }
+  const [, act, memberIdStr, teamIdStr] = ctx.match;
+  const memberId = parseInt(memberIdStr, 10);
+  const teamId = teamIdStr ? parseInt(teamIdStr, 10) : null;
+  const member = await getMemberById(memberId);
+  if (!member) {
+    await ctx.answerCbQuery("Member not found.");
+    return;
+  }
+  await ctx.answerCbQuery();
+  try {
+    if (act === "close") {
+      await ctx.editMessageText("Action cancelled.");
+      return;
+    }
+    const team = await getTeamByName(`Team ${teamId}`);
+    if (!team) {
+      await ctx.reply("Team not found.");
+      return;
+    }
+    if (act === "move") {
+      await moveMember(memberId, team.id);
+      await updateMember(memberId, { team_id: team.id });
+      await auditLog(
+        ctx.from.id,
+        "move_member",
+        "member",
+        String(memberId),
+        { from_team: member.team_id, to_team: team.id }
+      );
+      await ctx.reply(
+        `Moved ${member.display_name || member.first_name} to ${team.name}.`
+      );
+    } else if (act === "setlead") {
+      await setRole(memberId, "lead", team.id);
+      await auditLog(
+        ctx.from.id,
+        "set_lead",
+        "member",
+        String(memberId),
+        { team_id: team.id }
+      );
+      await ctx.reply(
+        `${member.display_name || member.first_name} is now a lead of ${team.name}.`
+      );
+    }
+  } catch (err) {
+    console.error("action callback error:", err);
+    await ctx.reply("Something went wrong.");
+  }
 });
 
 // ---------- Onboarding: free-text input ----------
@@ -1540,6 +1639,7 @@ async function main() {
     { command: "unassigned", description: "Admin: members with no team" },
     { command: "move", description: "Admin: move member to a team" },
     { command: "setlead", description: "Admin: set a team lead" },
+    { command: "addteam", description: "Admin: create a new team" },
     { command: "broadcast", description: "Admin: broadcast to team/all" },
     { command: "stats", description: "Admin: community stats" },
     { command: "export", description: "Admin: export members CSV" },
