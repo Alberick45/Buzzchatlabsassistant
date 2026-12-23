@@ -1,4 +1,5 @@
-require("dotenv").config({ path: ".env.local" });
+require("dotenv").config();              // your .env
+require("dotenv").config({ path: ".env.local" }); // Neon DB URL (won't override .env)
 const { neon } = require("@neondatabase/serverless");
 const fs = require("fs");
 

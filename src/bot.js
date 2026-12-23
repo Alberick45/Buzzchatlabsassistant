@@ -13,7 +13,8 @@
 // Secrets (BOT_TOKEN, ADMIN_IDS, DATABASE_URL, ...) live in environment
 // variables only and are never committed.
 
-require("dotenv").config({ path: ".env.local" });
+require("dotenv").config();              // your .env
+require("dotenv").config({ path: ".env.local" }); // Neon DB URL (won't override .env)
 
 const { Bot, InlineKeyboard, Keyboard } = require("grammy");
 const {
@@ -46,9 +47,7 @@ const GROUP_CHAT_ID_NUMBER = GROUP_CHAT_ID ? Number(GROUP_CHAT_ID) : null;
 const INTRO_TOPIC_ID = process.env.INTRO_TOPIC_ID
   ? parseInt(process.env.INTRO_TOPIC_ID, 10)
   : null;
-const SUBMISSIONS_TOPIC_ID = process.env.SUBMISSIONS_TOPIC_ID
-  ? parseInt(process.env.SUBMISSIONS_TOPIC_ID, 10)
-  : null;
+
 let TEAM_TOPIC_IDS = {};
 try {
   TEAM_TOPIC_IDS = JSON.parse(process.env.TEAM_TOPIC_IDS || "{}");
@@ -65,7 +64,6 @@ function teamForTopic(threadId) {
   }
   return null;
 }
-const ARCADE_URL = process.env.ARCADE_URL || "https://arcade.buzzchatlabs.example";
 
 // One-off "edit this field" state: userId -> field name.
 // (In-memory is fine for a student-run bot; a restart only drops pending edits.)
@@ -113,9 +111,8 @@ function mainMenuKeyboard() {
     ],
     [
       { text: "Find members", callback_data: "menu:find" },
-      { text: "Open Arcade", url: ARCADE_URL },
+      { text: "Help", callback_data: "menu:help" },
     ],
-    [{ text: "Help", callback_data: "menu:help" }],
   ]);
 }
 
@@ -440,7 +437,6 @@ bot.command("help", async (ctx) => {
     "/next — Next event",
     "/submit — How to submit a Build-Off entry",
     "/find <name> — Find members",
-    "/arcade — Open the Programmers Arcade",
     "",
     "Admins: /status",
   ].join("\n");
@@ -656,12 +652,6 @@ bot.command("submit", async (ctx) => {
     "Entries after the deadline are not ranked, but you can still share them for feedback.",
   ].join("\n");
   await ctx.reply(text, { parse_mode: "Markdown" });
-});
-
-bot.command("arcade", async (ctx) => {
-  await ctx.reply(
-    `Programmers Arcade: ${ARCADE_URL}\nIdeas, games and game night (Fridays).`
-  );
 });
 
 bot.command("status", async (ctx) => {
@@ -1187,26 +1177,14 @@ async function main() {
     { command: "next", description: "Next event" },
     { command: "submit", description: "How to submit an entry" },
     { command: "find", description: "Find members" },
-    { command: "arcade", description: "Open the Arcade" },
     { command: "deleteme", description: "Delete your profile" },
     { command: "status", description: "Admin: bot status" },
   ]);
-
-  if (ARCADE_URL) {
-    await bot.api.setChatMenuButton({
-      type: "web_app",
-      text: "Arcade",
-      web_app: { url: ARCADE_URL },
-    });
-  }
 
   const webhookUrl = process.env.WEBHOOK_URL;
   if (webhookUrl) {
     await bot.api.setWebhook(webhookUrl);
     console.log("Webhook set to", webhookUrl);
-  } else {
-    await bot.start();
-    console.log("Polling mode (set WEBHOOK_URL for webhook mode)");
   }
 }
 
