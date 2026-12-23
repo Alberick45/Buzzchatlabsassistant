@@ -511,7 +511,7 @@ bot.command("help", async (ctx) => {
     "/submit — How to submit a Build-Off entry",
     "/find <name> — Find members",
     "",
-    "Admins: /status /who /viewteam /unassigned /move /setlead /addteam /broadcast /stats /export",
+    "Admins: /status /who /viewteam /unassigned /move /setlead /addteam /broadcast /stats /export /addadmin /removeadmin /admins",
   ].join("\n");
   await ctx.reply(text, { parse_mode: "Markdown" });
 });
@@ -965,7 +965,8 @@ bot.command("addteam", async (ctx) => {
       await ctx.reply(`Team "${name}" already exists (id ${existing.id}).`);
       return;
     }
-    const rows = await sql.query(
+  const { sql } = require("./db");
+  const rows = await sql.query(
       `INSERT INTO teams (name, description) VALUES ($1, $2) RETURNING *`,
       [name, `BuzzChat Labs ${name}`]
     );
@@ -1060,6 +1061,29 @@ bot.command("export", async (ctx) => {
     { caption: "BuzzChat Labs member export" }
   );
   await auditLog(ctx.from.id, "export_members", "members", "all");
+});
+
+bot.command("admins", async (ctx) => {
+  if (!(await requireAdmin(ctx))) {
+    await ctx.reply("Admins only.");
+    return;
+  }
+  const rows = await sql.query(
+    `SELECT telegram_id, display_name, first_name, username, is_admin FROM members WHERE is_admin = TRUE AND deleted_at IS NULL ORDER BY display_name`
+  );
+  const envAdmins = adminIds();
+  const lines = ["*Admins*", ""];
+  const seen = new Set();
+  for (const a of envAdmins) {
+    lines.push(`• ${a} (env)`);
+    seen.add(String(a));
+  }
+  for (const r of rows) {
+    if (seen.has(String(r.telegram_id))) continue;
+    lines.push(`• ${r.display_name || r.first_name || r.telegram_id} (@${r.username || "—"}) — ${r.telegram_id}`);
+  }
+  if (lines.length === 2) lines.push("No DB admins yet.");
+  await ctx.reply(lines.join("\n"), { parse_mode: "Markdown" });
 });
 
 bot.command("addadmin", async (ctx) => {
