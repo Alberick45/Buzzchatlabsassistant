@@ -307,7 +307,7 @@ async function showTeamStep(ctx, member) {
       ]);
       keyboard.unshift(...moveRows);
     }
-    await ctx.reply(msg, { parse_mode: "Markdown", reply_markup: InlineKeyboard.from(keyboard) });
+    await ctx.reply(msg, { reply_markup: InlineKeyboard.from(keyboard) });
   } else {
     await ctx.reply(
       "No teams found yet. An organiser will place you shortly.",
@@ -498,7 +498,6 @@ bot.command("profile", async (ctx) => {
     [{ text: "Delete my profile (/deleteme)", callback_data: "profile:delete" }],
   ]);
   await ctx.reply(lines.filter(Boolean).join("\n"), {
-    parse_mode: "Markdown",
     reply_markup: keyboard,
   });
 });
@@ -963,7 +962,6 @@ bot.callbackQuery("menu:profile", async (ctx) => {
       [{ text: "Main menu", callback_data: "menu:main" }],
     ]);
     await ctx.editMessageText(lines.filter(Boolean).join("\n"), {
-      parse_mode: "Markdown",
       reply_markup: keyboard,
     });
   } catch (err) {
@@ -1039,20 +1037,28 @@ bot.callbackQuery("menu:main", async (ctx) => {
 
 bot.callbackQuery(/^hb:(.+)$/, async (ctx) => {
   await ctx.answerCbQuery();
-  const section = getSection(ctx.match[1]);
-  if (!section) return;
-  for (const chunk of chunkText(section.content)) {
-    await ctx.reply(`*${section.title}*\n\n${chunk}`, {
-      parse_mode: "Markdown",
-    });
+  try {
+    const section = getSection(ctx.match[1]);
+    if (!section) return;
+    for (const chunk of chunkText(section.content)) {
+      await ctx.reply(`*${section.title}*\n\n${chunk}`);
+    }
+  } catch (err) {
+    console.error("hb: error:", err);
+    await ctx.reply("Something went wrong loading that section.");
   }
 });
 
 bot.callbackQuery(/^faq:(\d+)$/, async (ctx) => {
   await ctx.answerCbQuery();
-  const entry = handbook.faq[parseInt(ctx.match[1], 10)];
-  if (!entry) return;
-  await ctx.reply(`*Q: ${entry.q}*\n\n${entry.a}`, { parse_mode: "Markdown" });
+  try {
+    const entry = handbook.faq[parseInt(ctx.match[1], 10)];
+    if (!entry) return;
+    await ctx.reply(`*Q: ${entry.q}*\n\n${entry.a}`);
+  } catch (err) {
+    console.error("faq: error:", err);
+    await ctx.reply("Something went wrong loading that answer.");
+  }
 });
 
 // ---------- Profile edit flow ----------
