@@ -31,10 +31,18 @@ const {
   getMemberRoles,
   setRole,
   isAdminOrLead,
+  isLeadOf,
   adminIds,
   auditLog,
   getNextEvent,
   findMembers,
+  resolveMember,
+  getMembersForAdmin,
+  getMemberDetail,
+  getUnassigned,
+  getStats,
+  exportMembersCSV,
+  getAuditLog,
 } = require("./db");
 const { getSection, sectionList, chunkText, searchFaq, handbook } = require("./handbook");
 
@@ -453,7 +461,7 @@ bot.command("help", async (ctx) => {
     "/submit — How to submit a Build-Off entry",
     "/find <name> — Find members",
     "",
-    "Admins: /status",
+    "Admins: /status /who /viewteam /unassigned /move /setlead /broadcast /stats /export",
   ].join("\n");
   await ctx.reply(text, { parse_mode: "Markdown" });
 });
@@ -689,6 +697,272 @@ bot.command("status", async (ctx) => {
     `Teams: ${counts.map((c) => `${c.name}: ${c.member_count}`).join(", ")}`,
   ];
   await ctx.reply(lines.join("\n"), { parse_mode: "Markdown" });
+});
+
+/* Require admin (owner/admin) — leads are not admins unless also admin/owner. */
+function requireAdmin(ctx) {
+  return isAdmin(ctx);
+}
+
+/* Require admin or lead of a specific team. */
+async function requireAdminOrLead(ctx, teamId) {
+  if (isAdmin(ctx)) return true;
+  const from = ctx.from;
+  if (!from) return false;
+  return await isLeadOf(from.id, teamId);
+}
+
+/* Format a member line for admin listing. */
+function memberLine(m) {
+  const roles = (m.roles || [])
+    .map((r) => (r.team_id ? `${r.role}:Team ${r.team_id}` : r.role))
+    .join(", ");
+  return `• ${m.display_name || m.first_name || m.username || "Member"}${
+    m.team_name ? ` — ${m.team_name}` : " — no team"
+  }${roles ? ` [${roles}]` : ""}${
+    m.onboard_step >= 7 ? "" : " (onboarding)"
+  }${m.bio ? ` — ${m.bio.slice(0, 50)}` : ""}`;
+}
+
+/* /who <name> — look up a member. */
+bot.command("who", async (ctx) => {
+  if (!requireAdmin(ctx)) {
+    await ctx.reply("Admins only.");
+    return;
+  }
+  const query = ctx.match ? ctx.match.trim() : "";
+  if (!query) {
+    await ctx.reply("Usage: /who <name or @username or chat id>");
+    return;
+  }
+  const member = await resolveMember(query);
+  if (!member) {
+    await ctx.reply("Member not found.");
+    return;
+  }
+  const detail = await getMemberDetail(member.id);
+  const roles = (detail.roles || [])
+    .map((r) => (r.team_id ? `${r.role} (Team ${r.team_id})` : r.role))
+    .join(", ") || "none";
+  const lines = [
+    `*Who: ${detail.display_name || detail.first_name || detail.username}*`,
+    `Chat id: ${detail.telegram_id}`,
+    `Username: ${detail.username || "—"}`,
+    `Team: ${detail.team_name || "none"}`,
+    `Roles: ${roles}`,
+    `Onboarding: ${detail.onboard_step >= 7 ? "finished" : "in progress"}`,
+    detail.bio ? `Bio: ${detail.bio}` : "",
+    detail.country || detail.university
+      ? `    Location: ${detail.country || ""} ${detail.university || ""}`.trim()
+      : "",
+  ];
+  await ctx.reply(lines.filter(Boolean).join("\n"));
+});
+
+/* /viewteam <1-5> — show team members, leads, active count (admin). */
+bot.command("viewteam", async (ctx) => {
+  if (!requireAdmin(ctx)) {
+    await ctx.reply("Admins only.");
+    return;
+  }
+  const arg = ctx.match ? ctx.match.trim() : "";
+  const teamNum = parseInt(arg, 10);
+  if (!teamNum || teamNum < 1 || teamNum > 5) {
+    await ctx.reply('Usage: /viewteam <1-5>');
+    return;
+  }
+  const team = await getTeamByName(`Team ${teamNum}`);
+  if (!team) {
+    await ctx.reply("Team not found.");
+    return;
+  }
+  const members = await getMembersForAdmin(team.id);
+  const leads = members.filter((m) =>
+    (m.roles || []).some((r) => r.role === "lead" && r.team_id === team.id)
+  );
+  const active = members.filter((m) => m.onboard_step >= 7);
+  const lines = [
+    `*Team ${teamNum}* — ${members.length} members, ${active.length} active`,
+    `Leads: ${leads.length ? leads.map((l) => l.display_name || l.first_name).join(", ") : "none set"}`,
+    "",
+    members.length ? members.map(memberLine).join("\n") : "No members yet.",
+  ];
+  await ctx.reply(lines.join("\n"));
+});
+
+/* /unassigned — list members with no team. */
+bot.command("unassigned", async (ctx) => {
+  if (!requireAdmin(ctx)) {
+    await ctx.reply("Admins only.");
+    return;
+  }
+  const members = await getUnassigned();
+  if (!members.length) {
+    await ctx.reply("No unassigned members.");
+    return;
+  }
+  const lines = [
+    `*Unassigned:* ${members.length}`,
+    "",
+    members.map(memberLine).join("\n"),
+  ];
+  await ctx.reply(lines.join("\n"));
+});
+
+/* /move <member> <team> — move a member to a team. */
+bot.command("move", async (ctx) => {
+  if (!requireAdmin(ctx)) {
+    await ctx.reply("Admins only.");
+    return;
+  }
+  const parts = (ctx.match ? ctx.match.trim() : "").split(/\s+/);
+  if (parts.length < 2) {
+    await ctx.reply("Usage: /move <name or @username> <1-5>");
+    return;
+  }
+  const teamNum = parseInt(parts[parts.length - 1], 10);
+  if (!teamNum || teamNum < 1 || teamNum > 5) {
+    await ctx.reply("Team must be 1-5.");
+    return;
+  }
+  const nameQuery = parts.slice(0, -1).join(" ");
+  const member = await resolveMember(nameQuery);
+  if (!member) {
+    await ctx.reply("Member not found.");
+    return;
+  }
+  const team = await getTeamByName(`Team ${teamNum}`);
+  await moveMember(member.id, team.id);
+  await updateMember(member.id, { team_id: team.id });
+  await auditLog(
+    ctx.from.id,
+    "move_member",
+    "member",
+    String(member.id),
+    { from_team: member.team_id, to_team: team.id }
+  );
+  await ctx.reply(
+    `Moved ${member.display_name || member.first_name} to ${team.name}.`
+  );
+});
+
+/* /setlead <member> <team> — set a member as lead of a team. */
+bot.command("setlead", async (ctx) => {
+  if (!requireAdmin(ctx)) {
+    await ctx.reply("Admins only.");
+    return;
+  }
+  const parts = (ctx.match ? ctx.match.trim() : "").split(/\s+/);
+  if (parts.length < 2) {
+    await ctx.reply("Usage: /setlead <name or @username> <1-5>");
+    return;
+  }
+  const teamNum = parseInt(parts[parts.length - 1], 10);
+  if (!teamNum || teamNum < 1 || teamNum > 5) {
+    await ctx.reply("Team must be 1-5.");
+    return;
+  }
+  const nameQuery = parts.slice(0, -1).join(" ");
+  const member = await resolveMember(nameQuery);
+  if (!member) {
+    await ctx.reply("Member not found.");
+    return;
+  }
+  const team = await getTeamByName(`Team ${teamNum}`);
+  await setRole(member.id, "lead", team.id);
+  await auditLog(
+    ctx.from.id,
+    "set_lead",
+    "member",
+    String(member.id),
+    { team_id: team.id }
+  );
+  await ctx.reply(
+    `${member.display_name || member.first_name} is now a lead of ${team.name}.`
+  );
+});
+
+/* /broadcast <team|all> <message> — broadcast to a team or everyone. */
+bot.command("broadcast", async (ctx) => {
+  if (!requireAdmin(ctx)) {
+    await ctx.reply("Admins only.");
+    return;
+  }
+  const parts = (ctx.match ? ctx.match.trim() : "").split(/\s+/);
+  if (parts.length < 2) {
+    await ctx.reply('Usage: /broadcast <team|all> <message>');
+    return;
+  }
+  const target = parts[0].toLowerCase();
+  const message = parts.slice(1).join(" ");
+  if (!message) {
+    await ctx.reply("Please provide a message.");
+    return;
+  }
+  let members;
+  if (target === "all") {
+    members = await getMembersForAdmin(null);
+  } else {
+    const teamNum = parseInt(target.replace("team", ""), 10);
+    if (!teamNum || teamNum < 1 || teamNum > 5) {
+      await ctx.reply('Target must be "all" or "team1".."team5".');
+      return;
+    }
+    const team = await getTeamByName(`Team ${teamNum}`);
+    members = await getMembersForAdmin(team.id);
+  }
+  let sent = 0;
+  let failed = 0;
+  for (const m of members) {
+    if (m.onboard_step < 7) continue; // skip members who haven't finished onboarding
+    try {
+      await bot.api.sendMessage(String(m.telegram_id), `📢 *Broadcast:*\n\n${message}`, {
+        parse_mode: "Markdown",
+      });
+      sent++;
+    } catch (_) {
+      failed++;
+    }
+  }
+  await auditLog(ctx.from.id, "broadcast", "broadcast", target, {
+    target,
+    sent,
+    failed,
+  });
+  await ctx.reply(`Broadcast sent: ${sent} delivered, ${failed} failed.`);
+});
+
+/* /stats — members per team, new this week, unassigned, pending onboarding. */
+bot.command("stats", async (ctx) => {
+  if (!requireAdmin(ctx)) {
+    await ctx.reply("Admins only.");
+    return;
+  }
+  const stats = await getStats();
+  const lines = [
+    "*Community stats*",
+    `New this week: ${stats.new_this_week}`,
+    `Unassigned: ${stats.unassigned}`,
+    "",
+    stats.teams.map((t) =>
+      `• ${t.name}: ${t.member_count} members (${t.finished} done onboarding, ${t.pending_onboarding} pending)`
+    ).join("\n"),
+  ];
+  await ctx.reply(lines.join("\n"), { parse_mode: "Markdown" });
+});
+
+/* /export — CSV of all members. */
+bot.command("export", async (ctx) => {
+  if (!requireAdmin(ctx)) {
+    await ctx.reply("Admins only.");
+    return;
+  }
+  const csv = await exportMembersCSV();
+  await ctx.replyWithDocument(
+    { filename: "buzzchat_members.csv", source: Buffer.from(csv) },
+    { caption: "BuzzChat Labs member export" }
+  );
+  await auditLog(ctx.from.id, "export_members", "members", "all");
 });
 
 // ---------- Onboarding: free-text input ----------
@@ -1261,6 +1535,14 @@ async function main() {
     { command: "find", description: "Find members" },
     { command: "deleteme", description: "Delete your profile" },
     { command: "status", description: "Admin: bot status" },
+    { command: "who", description: "Admin: look up a member" },
+    { command: "viewteam", description: "Admin: view a team (1-5)" },
+    { command: "unassigned", description: "Admin: members with no team" },
+    { command: "move", description: "Admin: move member to a team" },
+    { command: "setlead", description: "Admin: set a team lead" },
+    { command: "broadcast", description: "Admin: broadcast to team/all" },
+    { command: "stats", description: "Admin: community stats" },
+    { command: "export", description: "Admin: export members CSV" },
   ]);
 
   const webhookUrl = process.env.WEBHOOK_URL;

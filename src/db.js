@@ -188,6 +188,147 @@ async function auditLog(actorId, action, targetType, targetId, details = {}) {
   }
 }
 
+// ---------- Admin helpers ----------
+
+/* Get all members with their team name and roles, optionally filtered by team. */
+async function getMembersForAdmin(teamId) {
+  if (teamId) {
+    return sql.query(
+      `SELECT m.id, m.telegram_id, m.username, m.first_name, m.last_name,
+              m.display_name, m.bio, m.interests, m.wants, m.country, m.university,
+              m.team_id, t.name AS team_name, m.onboard_step, m.hidden_fields,
+              m.created_at
+       FROM members m
+       LEFT JOIN teams t ON t.id = m.team_id
+       WHERE m.deleted_at IS NULL AND m.team_id = $1
+       ORDER BY m.display_name`,
+      [teamId]
+    );
+  }
+  return sql.query(
+    `SELECT m.id, m.telegram_id, m.username, m.first_name, m.last_name,
+            m.display_name, m.bio, m.interests, m.wants, m.country, m.university,
+            m.team_id, t.name AS team_name, m.onboard_step, m.hidden_fields,
+            m.created_at
+     FROM members m
+     LEFT JOIN teams t ON t.id = m.team_id
+     WHERE m.deleted_at IS NULL
+     ORDER BY m.display_name`
+  );
+}
+
+/* Get a single member's full details including roles. */
+async function getMemberDetail(memberId) {
+  const rows = await sql.query(
+    `SELECT m.id, m.telegram_id, m.username, m.first_name, m.last_name,
+            m.display_name, m.bio, m.interests, m.skills, m.wants, m.country,
+            m.university, m.team_id, t.name AS team_name, m.onboard_step,
+            m.hidden_fields, m.created_at
+     FROM members m
+     LEFT JOIN teams t ON t.id = m.team_id
+     WHERE m.id = $1 AND m.deleted_at IS NULL`,
+    [memberId]
+  );
+  if (!rows[0]) return null;
+  const member = rows[0];
+  const roleRows = await sql.query(
+    `SELECT role, team_id FROM roles WHERE member_id = $1`,
+    [memberId]
+  );
+  member.roles = roleRows.map((r) => ({ role: r.role, team_id: r.team_id }));
+  return member;
+}
+
+/* Members with no team assigned. */
+async function getUnassigned() {
+  return sql.query(
+    `SELECT m.id, m.telegram_id, m.username, m.first_name, m.last_name,
+            m.display_name, m.bio, m.country, m.university, m.onboard_step,
+            m.created_at
+     FROM members m
+     WHERE m.deleted_at IS NULL AND m.team_id IS NULL
+     ORDER BY m.created_at`
+  );
+}
+
+/* Stats: members per team, new this week, not finished onboarding. */
+async function getStats() {
+  const counts = await sql.query(
+    `SELECT t.id, t.name,
+            COUNT(m.id) FILTER (WHERE m.deleted_at IS NULL) AS member_count,
+            COUNT(m.id) FILTER (WHERE m.deleted_at IS NULL AND m.onboard_step >= 7) AS finished,
+            COUNT(m.id) FILTER (WHERE m.deleted_at IS NULL AND m.onboard_step < 7) AS pending_onboarding
+     FROM teams t
+     LEFT JOIN members m ON m.team_id = t.id
+     GROUP BY t.id, t.name
+     ORDER BY t.id`
+  );
+  const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+  const newThisWeek = await sql.query(
+    `SELECT COUNT(*) AS cnt FROM members
+     WHERE deleted_at IS NULL AND created_at >= $1`,
+    [weekAgo]
+  );
+  const totalUnassigned = await sql.query(
+    `SELECT COUNT(*) AS cnt FROM members
+     WHERE deleted_at IS NULL AND team_id IS NULL`
+  );
+  return {
+    teams: counts,
+    new_this_week: parseInt(newThisWeek[0].cnt, 10),
+    unassigned: parseInt(totalUnassigned[0].cnt, 10),
+  };
+}
+
+/* Export members as CSV text. */
+async function exportMembersCSV() {
+  const rows = await sql.query(
+    `SELECT m.telegram_id, m.username, m.first_name, m.last_name,
+            m.display_name, m.bio, m.interests, m.wants, m.country,
+            m.university, t.name AS team_name, m.onboard_step,
+            m.created_at
+     FROM members m
+     LEFT JOIN teams t ON t.id = m.team_id
+     WHERE m.deleted_at IS NULL
+     ORDER BY m.created_at`
+  );
+  const esc = (v) => {
+    if (v === null || v === undefined) return "";
+    const s = String(v);
+    if (s.includes(",") || s.includes('"') || s.includes("\n")) {
+      return '"' + s.replace(/"/g, '""') + '"';
+    }
+    return s;
+  };
+  const header = [
+    "telegram_id","username","first_name","last_name","display_name","bio",
+    "interests","wants","country","university","team","onboard_step","created_at",
+  ];
+  const lines = [header.join(",")];
+  for (const r of rows) {
+    lines.push([
+      r.telegram_id, r.username, r.first_name, r.last_name, r.display_name,
+      r.bio, Array.isArray(r.interests) ? r.interests.join(";") : r.interests,
+      Array.isArray(r.wants) ? r.wants.join(";") : r.wants, r.country,
+      r.university, r.team_name, r.onboard_step, r.created_at,
+    ].map(esc).join(","));
+  }
+  return lines.join("\n");
+}
+
+/* Recent audit log entries. */
+async function getAuditLog(limit = 50) {
+  return sql.query(
+    `SELECT a.id, a.action, a.target_type, a.target_id, a.details, a.created_at,
+            m.username, m.display_name AS actor_name
+     FROM audit_log a
+     LEFT JOIN members m ON m.id = a.actor_id
+     ORDER BY a.created_at DESC
+     LIMIT $1`,
+    [limit]
+  );
+}
+
 // ---------- Events ----------
 
 async function getNextEvent() {
@@ -268,6 +409,32 @@ async function findMembers(query) {
   );
 }
 
+/* Resolve a member by display name, username, first name, or telegram id. */
+async function resolveMember(query) {
+  const q = String(query).trim();
+  if (/^\d+$/.test(q)) {
+    const rows = await sql.query(
+      `SELECT * FROM members WHERE telegram_id = $1 AND deleted_at IS NULL`,
+      [BigInt(q)]
+    );
+    return rows[0] || null;
+  }
+  const like = `%${q}%`;
+  const rows = await sql.query(
+    `SELECT * FROM members
+     WHERE deleted_at IS NULL
+       AND (display_name ILIKE $1 OR username ILIKE $1 OR first_name ILIKE $1
+            OR last_name ILIKE $1)
+     ORDER BY
+       CASE WHEN display_name ILIKE $2 THEN 0
+            WHEN username ILIKE $2 THEN 1
+            ELSE 2 END
+     LIMIT 5`,
+    [like, q]
+  );
+  return rows[0] || null;
+}
+
 module.exports = {
   sql,
   upsertMember,
@@ -293,4 +460,11 @@ module.exports = {
   createSubmission,
   getSubmissionsByEvent,
   findMembers,
+  resolveMember,
+  getMembersForAdmin,
+  getMemberDetail,
+  getUnassigned,
+  getStats,
+  exportMembersCSV,
+  getAuditLog,
 };
