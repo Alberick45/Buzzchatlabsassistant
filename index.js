@@ -7,9 +7,10 @@
 require("dotenv").config();              // your .env
 require("dotenv").config({ path: ".env.local" }); // Neon DB URL (won't override .env)
 
+const { randomBytes } = require("node:crypto");
 const express = require("express");
 const session = require("express-session");
-const { bot, main } = require("./src/bot");
+const { bot, main, handleBotError, webhookSecret } = require("./src/bot");
 const {
   getMembersForAdmin,
   getUnassigned,
@@ -25,7 +26,7 @@ app.use(express.urlencoded({ extended: true }));
 // Simple session-based auth for the admin dashboard.
 app.use(
   session({
-    secret: process.env.SESSION_SECRET || "buzzchat-change-me",
+    secret: process.env.SESSION_SECRET || randomBytes(32).toString("hex"),
     resave: false,
     saveUninitialized: false,
     cookie: { maxAge: 8 * 60 * 60 * 1000 }, // 8 hours
@@ -40,14 +41,14 @@ function requireAuth(req, res, next) {
 const PORT = parseInt(process.env.PORT || "10000", 10);
 
 // ---------- Manual webhook handler ----------
-app.post("/", async (req, res) => {
-  try {
-    await bot.handleUpdate(req.body);
-    res.sendStatus(200);
-  } catch (err) {
-    console.error("webhook update error:", err);
-    res.sendStatus(500);
+app.post("/", (req, res) => {
+  if (req.get("X-Telegram-Bot-Api-Secret-Token") !== webhookSecret()) {
+    return res.sendStatus(401);
   }
+  // Acknowledge first: a slow or failing update must not be re-sent by
+  // Telegram over and over, holding up everything queued behind it.
+  res.sendStatus(200);
+  bot.handleUpdate(req.body).catch(handleBotError);
 });
 
 app.get("/health", (_req, res) => {
@@ -109,7 +110,6 @@ app.get("/admin/logout", (req, res) => {
 app.get("/admin", requireAuth, async (_req, res) => {
   const stats = await getStats();
   const unassigned = await getUnassigned();
-  const teams = await getTeams();
   res.send(`
     <!DOCTYPE html>
     <html><head><meta charset="utf-8"><title>BuzzChat Labs Admin</title>
@@ -154,7 +154,7 @@ app.get("/admin", requireAuth, async (_req, res) => {
         <tbody>
         ${stats.teams.map(t => `
           <tr>
-            <td><strong>${t.name}</strong></td>
+            <td><strong>${escapeHtml(t.name)}</strong></td>
             <td>${t.member_count}</td>
             <td>${t.finished}</td>
             <td>${t.pending_onboarding}</td>
@@ -171,8 +171,8 @@ app.get("/admin", requireAuth, async (_req, res) => {
         <tbody>
         ${unassigned.map(m => `
           <tr>
-            <td>${m.display_name || m.first_name || "Member"}</td>
-            <td>${m.username || "—"}</td>
+            <td>${escapeHtml(m.display_name || m.first_name || "Member")}</td>
+            <td>${escapeHtml(m.username || "—")}</td>
             <td>${m.onboard_step >= 7 ? "done" : "in progress"}</td>
             <td>${new Date(m.created_at).toLocaleDateString()}</td>
           </tr>
@@ -318,19 +318,58 @@ function escapeHtml(s) {
     .replace(/'/g, "&#039;");
 }
 
+/* Retry: a brief network error at boot should not take the bot down. */
+async function initBot(attempts = 5) {
+  for (let i = 1; ; i++) {
+    try {
+      return await bot.init();
+    } catch (err) {
+      if (i >= attempts) throw err;
+      console.error(`bot.init failed (attempt ${i}):`, err.message);
+      await new Promise((resolve) => setTimeout(resolve, i * 2000));
+    }
+  }
+}
+
+/* Render's free tier sleeps after about 15 idle minutes. Pinging our own
+   public URL keeps it awake. It cannot wake a service that is already down,
+   so use an external uptime monitor as well. */
+function keepAwake(baseUrl) {
+  const url = new URL("/health", baseUrl);
+  setInterval(() => {
+    fetch(url).catch((err) => console.error("keep-awake failed:", err.message));
+  }, 10 * 60 * 1000);
+}
+
 (async () => {
-  await main(); // sets commands + webhook URL if configured
+  await initBot(); // must finish before the first webhook update arrives
 
   app.listen(PORT, () => {
     console.log(`BuzzChat Labs assistant listening on port ${PORT}`);
   });
 
-  if (process.env.WEBHOOK_URL) {
-    await bot.init();
-    console.log("Bot initialized for webhook mode.");
-  } else {
-    void bot.start().then(() => {
-      console.log("Polling mode (set WEBHOOK_URL for webhook mode)");
-    });
+  try {
+    await main(); // sets commands + webhook URL if configured
+  } catch (err) {
+    console.error("bot setup error:", err);
   }
-})();
+
+  if (process.env.WEBHOOK_URL) {
+    keepAwake(process.env.WEBHOOK_URL);
+    return;
+  }
+
+  // Polling deletes the webhook, which takes the deployed bot offline.
+  const { url } = await bot.api.getWebhookInfo();
+  if (url && process.env.ALLOW_POLLING !== "1") {
+    console.error(
+      `Not polling: this bot token is serving the webhook at ${url}. Use a separate test bot token, or set ALLOW_POLLING=1 to take the bot over.`
+    );
+    return;
+  }
+  console.log("Polling mode (set WEBHOOK_URL for webhook mode)");
+  await bot.start();
+})().catch((err) => {
+  console.error("FATAL:", err);
+  process.exit(1);
+});

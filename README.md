@@ -75,7 +75,7 @@ test/                   Basic tests (npm test)
    npm run dev
    ```
 
-   Without `WEBHOOK_URL` the bot uses long-polling, handy for testing on your machine.
+   Without `WEBHOOK_URL` the bot uses long-polling. Use a separate test bot token locally: polling with the live token removes the webhook and takes the deployed bot offline, so it is refused unless `ALLOW_POLLING=1`.
 
 6. **Tests**
 
@@ -103,7 +103,7 @@ test/                   Basic tests (npm test)
 
 ### Sleep/wake behaviour (free tier)
 
-Render free web services spin down after ~15 minutes of inactivity. The first webhook from Telegram after spin-down wakes the service, but that first request can take ~20–30 seconds and Telegram may time out and retry. To keep the bot snappy, set up a free cron (e.g. cron-job.org or GitHub Actions) to `GET /health` every 10–14 minutes. The bot itself works fully through webhooks either way.
+Render free web services spin down after ~15 minutes of inactivity. The first webhook from Telegram after spin-down wakes the service, but that first request can take ~20–30 seconds and Telegram may time out and retry. The bot pings its own `/health` every 10 minutes when `WEBHOOK_URL` is set. That cannot wake a service that is already down, so also point a free uptime monitor (e.g. UptimeRobot or cron-job.org) at `/health` every 10 minutes.
 
 ## How to use the bot
 

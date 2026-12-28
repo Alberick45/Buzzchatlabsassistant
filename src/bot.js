@@ -16,6 +16,7 @@
 require("dotenv").config();              // your .env
 require("dotenv").config({ path: ".env.local" }); // Neon DB URL (won't override .env)
 
+const { createHash } = require("node:crypto");
 const { Bot, InlineKeyboard, Keyboard } = require("grammy");
 const {
   upsertMember,
@@ -25,6 +26,7 @@ const {
   deleteMember,
   getTeams,
   getTeamById,
+  getTeamByName,
   getTeamMemberCounts,
   assignToLeastFullTeam,
   moveMember,
@@ -90,17 +92,13 @@ function rateLimited(userId) {
   return false;
 }
 
-/* Safely answer a callback query. Falls back to the raw API method if
-   grammy's convenience method is missing on the context. */
-async function answerCbQuerySafe(ctx, ...args) {
+/* Answer a button tap, with an optional toast. Never throws: an expired
+   callback query must not abort the handler. */
+async function answerCbQuerySafe(ctx, text) {
   try {
-    if (typeof ctx.answerCbQuery === "function") {
-      return await ctx.answerCbQuery(...args);
-    }
-  } catch (_) {}
-  const cq = ctx.callbackQuery || ctx.update?.callback_query;
-  if (cq) {
-    return await ctx.api.answerCallbackQuery(cq.id);
+    await ctx.answerCallbackQuery(text ? { text } : undefined);
+  } catch (err) {
+    console.warn("answerCallbackQuery failed:", err.message);
   }
 }
 
@@ -128,9 +126,18 @@ async function isAdminMember(telegramId) {
 
 const bot = new Bot(BOT_TOKEN || "123456:TEST-TOKEN");
 
-bot.catch((err) => {
+/* Log a failed update and tell the user, so nothing fails silently.
+   Used by polling (bot.catch) and by the webhook route in index.js. */
+async function handleBotError(err) {
   console.error("grammy error:", err);
-});
+  const ctx = err && err.ctx;
+  if (!ctx || !ctx.chat || ctx.chat.type !== "private") return;
+  try {
+    await ctx.reply("Something went wrong. Please try again.");
+  } catch (_) {}
+}
+
+bot.catch(handleBotError);
 
 // ---------- Keyboards ----------
 
@@ -365,9 +372,10 @@ async function showTeamStep(ctx, member) {
       `Members: ${countRow ? countRow.member_count : 0}`,
     ].join("\n");
 
-    const keyboard = [
-      [{ text: "Next", callback_data: "onboard:next" }],
-    ];
+    const keyboard =
+      member.onboard_step < STEP_FINISHED
+        ? [[{ text: "Next", callback_data: "onboard:next" }]]
+        : [];
     if (isAdmin) {
       const teams = await getTeams();
       const moveRows = teams.map((t) => [
@@ -782,7 +790,7 @@ function memberLine(m) {
 
 /* /who <name> — look up a member. */
 bot.command("who", async (ctx) => {
-  if (!requireAdmin(ctx)) {
+  if (!(await requireAdmin(ctx))) {
     await ctx.reply("Admins only.");
     return;
   }
@@ -813,10 +821,10 @@ bot.command("who", async (ctx) => {
       : "",
   ];
   const rows = [];
-  for (let i = 1; i <= 5; i++) {
+  for (const t of await getTeams()) {
     rows.push([
-      { text: `Move → Team ${i}`, callback_data: `action:move:${detail.id}:${i}` },
-      { text: `Lead → Team ${i}`, callback_data: `action:setlead:${detail.id}:${i}` },
+      { text: `Move → ${t.name}`, callback_data: `action:move:${detail.id}:${t.id}` },
+      { text: `Lead → ${t.name}`, callback_data: `action:setlead:${detail.id}:${t.id}` },
     ]);
   }
   rows.push([{ text: "Close", callback_data: `action:close:${detail.id}` }]);
@@ -827,7 +835,7 @@ bot.command("who", async (ctx) => {
 
 /* /viewteam <1-5> — show team members, leads, active count (admin). */
 bot.command("viewteam", async (ctx) => {
-  if (!requireAdmin(ctx)) {
+  if (!(await requireAdmin(ctx))) {
     await ctx.reply("Admins only.");
     return;
   }
@@ -858,7 +866,7 @@ bot.command("viewteam", async (ctx) => {
 
 /* /unassigned — list members with no team. */
 bot.command("unassigned", async (ctx) => {
-  if (!requireAdmin(ctx)) {
+  if (!(await requireAdmin(ctx))) {
     await ctx.reply("Admins only.");
     return;
   }
@@ -877,7 +885,7 @@ bot.command("unassigned", async (ctx) => {
 
 /* /move <member> <team> — move a member to a team. */
 bot.command("move", async (ctx) => {
-  if (!requireAdmin(ctx)) {
+  if (!(await requireAdmin(ctx))) {
     await ctx.reply("Admins only.");
     return;
   }
@@ -901,7 +909,7 @@ bot.command("move", async (ctx) => {
   await moveMember(member.id, team.id);
   await updateMember(member.id, { team_id: team.id });
   await auditLog(
-    ctx.from.id,
+    ctx.member?.id ?? null,
     "move_member",
     "member",
     String(member.id),
@@ -914,7 +922,7 @@ bot.command("move", async (ctx) => {
 
 /* /setlead <member> <team> — set a member as lead of a team. */
 bot.command("setlead", async (ctx) => {
-  if (!requireAdmin(ctx)) {
+  if (!(await requireAdmin(ctx))) {
     await ctx.reply("Admins only.");
     return;
   }
@@ -937,7 +945,7 @@ bot.command("setlead", async (ctx) => {
   const team = await getTeamByName(`Team ${teamNum}`);
   await setRole(member.id, "lead", team.id);
   await auditLog(
-    ctx.from.id,
+    ctx.member?.id ?? null,
     "set_lead",
     "member",
     String(member.id),
@@ -950,7 +958,7 @@ bot.command("setlead", async (ctx) => {
 
 /* /addteam <name> — create a new team (admin). */
 bot.command("addteam", async (ctx) => {
-  if (!requireAdmin(ctx)) {
+  if (!(await requireAdmin(ctx))) {
     await ctx.reply("Admins only.");
     return;
   }
@@ -970,7 +978,7 @@ bot.command("addteam", async (ctx) => {
       `INSERT INTO teams (name, description) VALUES ($1, $2) RETURNING *`,
       [name, `BuzzChat Labs ${name}`]
     );
-    await auditLog(ctx.from.id, "add_team", "team", String(rows[0].id), {
+    await auditLog(ctx.member?.id ?? null, "add_team", "team", String(rows[0].id), {
       name,
     });
     await ctx.reply(`Created team "${name}" (id ${rows[0].id}).`);
@@ -982,7 +990,7 @@ bot.command("addteam", async (ctx) => {
 
 /* /broadcast <team|all> <message> — broadcast to a team or everyone. */
 bot.command("broadcast", async (ctx) => {
-  if (!requireAdmin(ctx)) {
+  if (!(await requireAdmin(ctx))) {
     await ctx.reply("Admins only.");
     return;
   }
@@ -1022,7 +1030,7 @@ bot.command("broadcast", async (ctx) => {
       failed++;
     }
   }
-  await auditLog(ctx.from.id, "broadcast", "broadcast", target, {
+  await auditLog(ctx.member?.id ?? null, "broadcast", "broadcast", target, {
     target,
     sent,
     failed,
@@ -1032,7 +1040,7 @@ bot.command("broadcast", async (ctx) => {
 
 /* /stats — members per team, new this week, unassigned, pending onboarding. */
 bot.command("stats", async (ctx) => {
-  if (!requireAdmin(ctx)) {
+  if (!(await requireAdmin(ctx))) {
     await ctx.reply("Admins only.");
     return;
   }
@@ -1051,8 +1059,12 @@ bot.command("stats", async (ctx) => {
 
 /* /export — CSV of all members. */
 bot.command("export", async (ctx) => {
-  if (!requireAdmin(ctx)) {
+  if (!(await requireAdmin(ctx))) {
     await ctx.reply("Admins only.");
+    return;
+  }
+  if (ctx.chat.type !== "private") {
+    await ctx.reply("Use /export in a private chat with me.");
     return;
   }
   const csv = await exportMembersCSV();
@@ -1060,7 +1072,7 @@ bot.command("export", async (ctx) => {
     { filename: "buzzchat_members.csv", source: Buffer.from(csv) },
     { caption: "BuzzChat Labs member export" }
   );
-  await auditLog(ctx.from.id, "export_members", "members", "all");
+  await auditLog(ctx.member?.id ?? null, "export_members", "members", "all");
 });
 
 bot.command("admins", async (ctx) => {
@@ -1102,7 +1114,7 @@ bot.command("addadmin", async (ctx) => {
     return;
   }
   await updateMember(target.id, { is_admin: true });
-  await auditLog(ctx.from.id, "add_admin", "member", String(target.id));
+  await auditLog(ctx.member?.id ?? null, "add_admin", "member", String(target.id));
   await ctx.reply(`${target.display_name || target.first_name} is now an admin.`);
 });
 
@@ -1122,14 +1134,14 @@ bot.command("removeadmin", async (ctx) => {
     return;
   }
   await updateMember(target.id, { is_admin: false });
-  await auditLog(ctx.from.id, "remove_admin", "member", String(target.id));
+  await auditLog(ctx.member?.id ?? null, "remove_admin", "member", String(target.id));
   await ctx.reply(`${target.display_name || target.first_name} is no longer an admin.`);
 });
 
 /* Action buttons from /who: move to team, set lead, close. */
 bot.callbackQuery(/^action:(move|setlead|close):(\d+):?(\d*)$/, async (ctx) => {
   if (!(await requireAdmin(ctx))) {
-    await ctx.reply("Admins only.");
+    await answerCbQuerySafe(ctx, "Admins only.");
     return;
   }
   const [, act, memberIdStr, teamIdStr] = ctx.match;
@@ -1137,16 +1149,16 @@ bot.callbackQuery(/^action:(move|setlead|close):(\d+):?(\d*)$/, async (ctx) => {
   const teamId = teamIdStr ? parseInt(teamIdStr, 10) : null;
   const member = await getMemberById(memberId);
   if (!member) {
-    await ctx.answerCbQuery("Member not found.");
+    await answerCbQuerySafe(ctx, "Member not found.");
     return;
   }
-  await ctx.answerCbQuery();
+  await answerCbQuerySafe(ctx);
   try {
     if (act === "close") {
       await ctx.editMessageText("Action cancelled.");
       return;
     }
-    const team = await getTeamByName(`Team ${teamId}`);
+    const team = await getTeamById(teamId);
     if (!team) {
       await ctx.reply("Team not found.");
       return;
@@ -1155,7 +1167,7 @@ bot.callbackQuery(/^action:(move|setlead|close):(\d+):?(\d*)$/, async (ctx) => {
       await moveMember(memberId, team.id);
       await updateMember(memberId, { team_id: team.id });
       await auditLog(
-        ctx.from.id,
+        ctx.member?.id ?? null,
         "move_member",
         "member",
         String(memberId),
@@ -1167,7 +1179,7 @@ bot.callbackQuery(/^action:(move|setlead|close):(\d+):?(\d*)$/, async (ctx) => {
     } else if (act === "setlead") {
       await setRole(memberId, "lead", team.id);
       await auditLog(
-        ctx.from.id,
+        ctx.member?.id ?? null,
         "set_lead",
         "member",
         String(memberId),
@@ -1181,6 +1193,12 @@ bot.callbackQuery(/^action:(move|setlead|close):(\d+):?(\d*)$/, async (ctx) => {
     console.error("action callback error:", err);
     await ctx.reply("Something went wrong.");
   }
+});
+
+bot.command("cancel", async (ctx) => {
+  if (ctx.chat.type !== "private") return;
+  pendingEdit.delete(ctx.from.id);
+  await ctx.reply("Edit cancelled.");
 });
 
 // ---------- Onboarding: free-text input ----------
@@ -1204,7 +1222,8 @@ bot.on("message:text", async (ctx) => {
         wants: textArray(ctx.msg.text),
       });
     } else {
-      await updateMember(member.id, { [field]: ctx.msg.text.trim() });
+      const column = { name: "display_name", location: "country" }[field] || field;
+      await updateMember(member.id, { [column]: ctx.msg.text.trim() });
     }
     await ctx.reply("Saved.");
     return;
@@ -1264,7 +1283,7 @@ function textArray(text) {
 
 bot.callbackQuery("onboard:skip", async (ctx) => {
   const member = ctx.member;
-  if (!member) {
+  if (!member || member.onboard_step >= STEP_FINISHED) {
     await answerCbQuerySafe(ctx,);
     return;
   }
@@ -1280,7 +1299,7 @@ bot.callbackQuery("onboard:skip", async (ctx) => {
 
 bot.callbackQuery("onboard:back", async (ctx) => {
   const member = ctx.member;
-  if (!member) {
+  if (!member || member.onboard_step >= STEP_FINISHED) {
     await answerCbQuerySafe(ctx,);
     return;
   }
@@ -1297,7 +1316,7 @@ bot.callbackQuery("onboard:back", async (ctx) => {
 
 bot.callbackQuery("onboard:next", async (ctx) => {
   const member = ctx.member;
-  if (!member) {
+  if (!member || member.onboard_step >= STEP_FINISHED) {
     await answerCbQuerySafe(ctx,);
     return;
   }
@@ -1467,8 +1486,7 @@ bot.callbackQuery(/^moveto:(\d+)$/, async (ctx) => {
   try {
     const teamId = parseInt(ctx.match[1], 10);
     await moveMember(member.id, teamId);
-    await updateMember(member.id, { team_id: teamId });
-    await showTeamStep(ctx, member);
+    await showTeamStep(ctx, await getMemberById(member.id));
   } catch (err) {
     console.error("moveto error:", err);
     await ctx.reply("Something went wrong moving teams.");
@@ -1578,13 +1596,6 @@ bot.callbackQuery("menu:next", async (ctx) => {
 bot.callbackQuery("menu:find", async (ctx) => {
   await answerCbQuerySafe(ctx,);
   await ctx.reply("Search members by name, bio or interests:\n/find <query>");
-});
-
-bot.callbackQuery("menu:arcade", async (ctx) => {
-  await answerCbQuerySafe(ctx,);
-  await ctx.reply(
-    `Programmers Arcade: ${ARCADE_URL}`
-  );
 });
 
 bot.callbackQuery("menu:help", async (ctx) => {
@@ -1719,12 +1730,6 @@ bot.callbackQuery(/^hide:(.+)$/, async (ctx) => {
   }
 });
 
-bot.command("cancel", async (ctx) => {
-  if (ctx.chat.type !== "private") return;
-  pendingEdit.delete(ctx.from.id);
-  await ctx.reply("Edit cancelled.");
-});
-
 bot.callbackQuery("profile:delete", async (ctx) => {
   const member = ctx.member;
   if (!member) return;
@@ -1808,6 +1813,12 @@ bot.on("message", async (ctx) => {
 
 // ---------- Startup ----------
 
+/* Telegram sends this back with each webhook call, so forged requests can be
+   rejected. Derived from the token so there is no extra variable to set. */
+function webhookSecret() {
+  return createHash("sha256").update(process.env.BOT_TOKEN || "").digest("hex");
+}
+
 async function main() {
   if (!process.env.BOT_TOKEN) {
     console.error("FATAL: BOT_TOKEN is not set");
@@ -1841,9 +1852,16 @@ async function main() {
 
   const webhookUrl = process.env.WEBHOOK_URL;
   if (webhookUrl) {
-    await bot.api.setWebhook(webhookUrl);
+    await bot.api.setWebhook(webhookUrl, { secret_token: webhookSecret() });
     console.log("Webhook set to", webhookUrl);
   }
 }
 
-module.exports = { bot, main, draftOf, toggleSelection };
+module.exports = {
+  bot,
+  main,
+  handleBotError,
+  webhookSecret,
+  draftOf,
+  toggleSelection,
+};

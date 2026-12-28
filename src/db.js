@@ -20,6 +20,10 @@ async function upsertMember(user) {
        SET username = EXCLUDED.username,
            first_name = EXCLUDED.first_name,
            last_name = EXCLUDED.last_name,
+           -- someone returning after /deleteme starts again from scratch
+           onboard_step = CASE WHEN members.deleted_at IS NULL THEN members.onboard_step ELSE 0 END,
+           is_admin = CASE WHEN members.deleted_at IS NULL THEN members.is_admin ELSE FALSE END,
+           deleted_at = NULL,
            updated_at = NOW()
      RETURNING *`,
     [user.id, user.username, user.first_name, user.last_name]
@@ -194,6 +198,9 @@ async function auditLog(actorId, action, targetType, targetId, details = {}) {
 
 // ---------- Admin helpers ----------
 
+const ROLES_COLUMN = `(SELECT COALESCE(json_agg(json_build_object('role', r.role, 'team_id', r.team_id)), '[]')
+   FROM roles r WHERE r.member_id = m.id) AS roles`;
+
 /* Get all members with their team name and roles, optionally filtered by team. */
 async function getMembersForAdmin(teamId) {
   if (teamId) {
@@ -201,7 +208,7 @@ async function getMembersForAdmin(teamId) {
       `SELECT m.id, m.telegram_id, m.username, m.first_name, m.last_name,
               m.display_name, m.bio, m.interests, m.wants, m.country, m.university,
               m.team_id, t.name AS team_name, m.onboard_step, m.hidden_fields,
-              m.created_at
+              m.created_at, ${ROLES_COLUMN}
        FROM members m
        LEFT JOIN teams t ON t.id = m.team_id
        WHERE m.deleted_at IS NULL AND m.team_id = $1
@@ -213,7 +220,7 @@ async function getMembersForAdmin(teamId) {
     `SELECT m.id, m.telegram_id, m.username, m.first_name, m.last_name,
             m.display_name, m.bio, m.interests, m.wants, m.country, m.university,
             m.team_id, t.name AS team_name, m.onboard_step, m.hidden_fields,
-            m.created_at
+            m.created_at, ${ROLES_COLUMN}
      FROM members m
      LEFT JOIN teams t ON t.id = m.team_id
      WHERE m.deleted_at IS NULL
@@ -415,7 +422,7 @@ async function findMembers(query) {
 
 /* Resolve a member by display name, username, first name, or telegram id. */
 async function resolveMember(query) {
-  const q = String(query).trim();
+  const q = String(query).trim().replace(/^@/, "");
   if (/^\d+$/.test(q)) {
     const rows = await sql.query(
       `SELECT * FROM members WHERE telegram_id = $1 AND deleted_at IS NULL`,
