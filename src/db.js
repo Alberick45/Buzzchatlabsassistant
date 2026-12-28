@@ -124,8 +124,12 @@ async function assignToLeastFullTeam(memberId) {
   return rows[0].id;
 }
 
-/* Move a member to a team (admin action). */
+/* Move a member to a team (admin action). Leading another team ends here. */
 async function moveMember(memberId, teamId) {
+  await sql.query(
+    `DELETE FROM roles WHERE member_id = $1 AND role = 'lead' AND team_id <> $2`,
+    [memberId, teamId]
+  );
   await sql.query(
     `UPDATE memberships SET is_active=false WHERE member_id=$1 AND is_active=true`,
     [memberId]
@@ -135,6 +139,16 @@ async function moveMember(memberId, teamId) {
     `INSERT INTO memberships (member_id, team_id) VALUES ($1, $2)`,
     [memberId, teamId]
   );
+}
+
+/* Take a member out of their team; any lead role goes with it. */
+async function removeFromTeam(memberId) {
+  await sql.query(
+    `UPDATE memberships SET is_active=false WHERE member_id=$1 AND is_active=true`,
+    [memberId]
+  );
+  await sql.query(`DELETE FROM roles WHERE member_id = $1 AND role = 'lead'`, [memberId]);
+  await updateMember(memberId, { team_id: null });
 }
 
 // ---------- Roles / admin ----------
@@ -250,7 +264,7 @@ async function getMemberDetail(memberId) {
   return member;
 }
 
-/* Members with no team assigned. */
+/* Members waiting for a team. Admins don't need one, so they're left out. */
 async function getUnassigned() {
   return sql.query(
     `SELECT m.id, m.telegram_id, m.username, m.first_name, m.last_name,
@@ -258,7 +272,9 @@ async function getUnassigned() {
             m.created_at
      FROM members m
      WHERE m.deleted_at IS NULL AND m.team_id IS NULL
-     ORDER BY m.created_at`
+       AND m.is_admin IS NOT TRUE AND m.telegram_id::text <> ALL($1::text[])
+     ORDER BY m.created_at`,
+    [adminIds()]
   );
 }
 
@@ -282,7 +298,9 @@ async function getStats() {
   );
   const totalUnassigned = await sql.query(
     `SELECT COUNT(*) AS cnt FROM members
-     WHERE deleted_at IS NULL AND team_id IS NULL`
+     WHERE deleted_at IS NULL AND team_id IS NULL
+       AND is_admin IS NOT TRUE AND telegram_id::text <> ALL($1::text[])`,
+    [adminIds()]
   );
   return {
     teams: counts,
@@ -459,6 +477,7 @@ module.exports = {
   getTeamMemberCounts,
   assignToLeastFullTeam,
   moveMember,
+  removeFromTeam,
   getRoles,
   getMemberRoles,
   setRole,

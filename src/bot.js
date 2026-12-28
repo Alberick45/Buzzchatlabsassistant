@@ -30,6 +30,7 @@ const {
   getTeamMemberCounts,
   assignToLeastFullTeam,
   moveMember,
+  removeFromTeam,
   getMemberRoles,
   setRole,
   isAdminOrLead,
@@ -342,7 +343,7 @@ async function showTeamStep(ctx, member) {
   let team = teamId ? await getTeamById(teamId) : null;
   const isAdmin = await isAdminMember(member.telegram_id);
 
-  if (!team) {
+  if (!team && !isAdmin) {
     // Newcomer with no team: auto-assign to the team with the fewest members.
     teamId = await assignToLeastFullTeam(member.id);
     team = teamId ? await getTeamById(teamId) : null;
@@ -385,9 +386,20 @@ async function showTeamStep(ctx, member) {
     }
     await ctx.reply(msg, { reply_markup: InlineKeyboard.from(keyboard) });
   } else {
+    const keyboard =
+      member.onboard_step < STEP_FINISHED
+        ? [[{ text: "Next", callback_data: "onboard:next" }]]
+        : [];
+    if (isAdmin) {
+      for (const t of await getTeams()) {
+        keyboard.push([{ text: `Join ${t.name}`, callback_data: `moveto:${t.id}` }]);
+      }
+    }
     await ctx.reply(
-      "No teams found yet. An organiser will place you shortly.",
-      { reply_markup: InlineKeyboard.from([[{ text: "Next", callback_data: "onboard:next" }]]) }
+      isAdmin
+        ? "You're an admin and not in a team. Joining one is optional."
+        : "No teams found yet. An organiser will place you shortly.",
+      { reply_markup: InlineKeyboard.from(keyboard) }
     );
   }
 }
@@ -814,6 +826,7 @@ bot.command("who", async (ctx) => {
     `Username: ${detail.username || "—"}`,
     `Team: ${detail.team_name || "none"}`,
     `Roles: ${roles}`,
+    `Admin: ${(await isAdminMember(detail.telegram_id)) ? "yes" : "no"}`,
     `Onboarding: ${detail.onboard_step >= 7 ? "finished" : "in progress"}`,
     detail.bio ? `Bio: ${detail.bio}` : "",
     detail.country || detail.university
@@ -823,8 +836,20 @@ bot.command("who", async (ctx) => {
   const rows = [];
   for (const t of await getTeams()) {
     rows.push([
-      { text: `Move → ${t.name}`, callback_data: `action:move:${detail.id}:${t.id}` },
-      { text: `Lead → ${t.name}`, callback_data: `action:setlead:${detail.id}:${t.id}` },
+      { text: `Move to ${t.name}`, callback_data: `action:move:${detail.id}:${t.id}` },
+      { text: `Lead ${t.name}`, callback_data: `action:setlead:${detail.id}:${t.id}` },
+    ]);
+  }
+  if (detail.team_id) {
+    rows.push([{ text: "Remove from team", callback_data: `action:unteam:${detail.id}` }]);
+  }
+  // Admins listed in ADMIN_IDS can only be changed in the environment.
+  if (!adminIds().includes(String(detail.telegram_id))) {
+    const isDbAdmin = await isAdminMember(detail.telegram_id);
+    rows.push([
+      isDbAdmin
+        ? { text: "Remove admin", callback_data: `action:unadmin:${detail.id}` }
+        : { text: "Make admin", callback_data: `action:admin:${detail.id}` },
     ]);
   }
   rows.push([{ text: "Close", callback_data: `action:close:${detail.id}` }]);
@@ -943,6 +968,7 @@ bot.command("setlead", async (ctx) => {
     return;
   }
   const team = await getTeamByName(`Team ${teamNum}`);
+  if (member.team_id !== team.id) await moveMember(member.id, team.id);
   await setRole(member.id, "lead", team.id);
   await auditLog(
     ctx.member?.id ?? null,
@@ -952,7 +978,7 @@ bot.command("setlead", async (ctx) => {
     { team_id: team.id }
   );
   await ctx.reply(
-    `${member.display_name || member.first_name} is now a lead of ${team.name}.`
+    `${member.display_name || member.first_name} is now in ${team.name} as its lead.`
   );
 });
 
@@ -1098,6 +1124,27 @@ bot.command("admins", async (ctx) => {
   await ctx.reply(lines.join("\n"), { parse_mode: "Markdown" });
 });
 
+async function setAdmin(ctx, target, makeAdmin) {
+  await updateMember(target.id, { is_admin: makeAdmin });
+  await auditLog(
+    ctx.member?.id ?? null,
+    makeAdmin ? "add_admin" : "remove_admin",
+    "member",
+    String(target.id)
+  );
+  const name = target.display_name || target.first_name;
+  await ctx.reply(
+    makeAdmin ? `${name} is now an admin.` : `${name} is no longer an admin.`
+  );
+  if (!makeAdmin) return;
+  try {
+    await ctx.api.sendMessage(
+      String(target.telegram_id),
+      "You're now a BuzzChat Labs admin. Send /help to see the admin commands."
+    );
+  } catch (_) {} // they may have blocked the bot
+}
+
 bot.command("addadmin", async (ctx) => {
   if (!(await requireAdmin(ctx))) {
     await ctx.reply("Admins only.");
@@ -1113,9 +1160,7 @@ bot.command("addadmin", async (ctx) => {
     await ctx.reply("Member not found.");
     return;
   }
-  await updateMember(target.id, { is_admin: true });
-  await auditLog(ctx.member?.id ?? null, "add_admin", "member", String(target.id));
-  await ctx.reply(`${target.display_name || target.first_name} is now an admin.`);
+  await setAdmin(ctx, target, true);
 });
 
 bot.command("removeadmin", async (ctx) => {
@@ -1133,13 +1178,11 @@ bot.command("removeadmin", async (ctx) => {
     await ctx.reply("Member not found.");
     return;
   }
-  await updateMember(target.id, { is_admin: false });
-  await auditLog(ctx.member?.id ?? null, "remove_admin", "member", String(target.id));
-  await ctx.reply(`${target.display_name || target.first_name} is no longer an admin.`);
+  await setAdmin(ctx, target, false);
 });
 
 /* Action buttons from /who: move to team, set lead, close. */
-bot.callbackQuery(/^action:(move|setlead|close):(\d+):?(\d*)$/, async (ctx) => {
+bot.callbackQuery(/^action:(move|setlead|close|admin|unadmin|unteam):(\d+):?(\d*)$/, async (ctx) => {
   if (!(await requireAdmin(ctx))) {
     await answerCbQuerySafe(ctx, "Admins only.");
     return;
@@ -1158,8 +1201,8 @@ bot.callbackQuery(/^action:(move|setlead|close):(\d+):?(\d*)$/, async (ctx) => {
       await ctx.editMessageText("Action cancelled.");
       return;
     }
-    const team = await getTeamById(teamId);
-    if (!team) {
+    const team = teamId ? await getTeamById(teamId) : null;
+    if (!team && (act === "move" || act === "setlead")) {
       await ctx.reply("Team not found.");
       return;
     }
@@ -1177,6 +1220,7 @@ bot.callbackQuery(/^action:(move|setlead|close):(\d+):?(\d*)$/, async (ctx) => {
         `Moved ${member.display_name || member.first_name} to ${team.name}.`
       );
     } else if (act === "setlead") {
+      if (member.team_id !== team.id) await moveMember(memberId, team.id);
       await setRole(memberId, "lead", team.id);
       await auditLog(
         ctx.member?.id ?? null,
@@ -1186,8 +1230,16 @@ bot.callbackQuery(/^action:(move|setlead|close):(\d+):?(\d*)$/, async (ctx) => {
         { team_id: team.id }
       );
       await ctx.reply(
-        `${member.display_name || member.first_name} is now a lead of ${team.name}.`
+        `${member.display_name || member.first_name} is now in ${team.name} as its lead.`
       );
+    } else if (act === "unteam") {
+      await removeFromTeam(memberId);
+      await auditLog(ctx.member?.id ?? null, "remove_from_team", "member", String(memberId), {
+        from_team: member.team_id,
+      });
+      await ctx.reply(`${member.display_name || member.first_name} is no longer in a team.`);
+    } else if (act === "admin" || act === "unadmin") {
+      await setAdmin(ctx, member, act === "admin");
     }
   } catch (err) {
     console.error("action callback error:", err);
@@ -1848,6 +1900,9 @@ async function main() {
     { command: "broadcast", description: "Admin: broadcast to team/all" },
     { command: "stats", description: "Admin: community stats" },
     { command: "export", description: "Admin: export members CSV" },
+    { command: "addadmin", description: "Admin: make someone an admin" },
+    { command: "removeadmin", description: "Admin: remove an admin" },
+    { command: "admins", description: "Admin: list admins" },
   ]);
 
   const webhookUrl = process.env.WEBHOOK_URL;
