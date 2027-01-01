@@ -13,7 +13,7 @@ process.env.ADMIN_IDS = "111";
 const config = require("../src/tips/config");
 const { slotsFor } = require("../src/tips/schedule");
 const { createStore } = require("../src/tips/store");
-const { tick } = require("../src/tips/reminders");
+const { tick, statusText } = require("../src/tips/reminders");
 const { registerTips } = require("../src/tips/bot");
 const { renderCard, wrap } = require("../src/tips/card");
 const words = require("../src/tips/text");
@@ -83,6 +83,20 @@ test("a tip counts only when every place is ticked, and unticking undoes it", as
   assert.strictEqual((await store.published()).length, 1, "approved tips stay on the website");
   assert.ok(await store.discard(tip.id));
   assert.strictEqual((await store.published()).length, 0);
+});
+
+test("the status names what is posted and what is still to post", async () => {
+  const done = await newTip("Posted one");
+  const half = await newTip("Half posted");
+  for (const t of [done, half]) await store.approve(t.id, 1);
+  const when = at("10:00", "2027-03-01");
+  for (const p of config.places) await store.togglePlace(done.id, p, 1, config.places, when);
+  await store.togglePlace(half.id, config.places[0], 1, config.places, when);
+  const text = statusText(await store.today(when), "nudge");
+  assert.match(text, /Posted today:\n• #\d+ [^\n]*Posted one/);
+  assert.ok(text.includes(`Half posted (not ticked: ${config.places.slice(1).join(", ")})`), text);
+  await store.togglePlace(half.id, config.places[0], 1, config.places, when);
+  await store.discard(half.id);
 });
 
 test("editing an approved tip needs a new approval and clears ticks", async () => {

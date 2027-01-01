@@ -4,6 +4,11 @@ const config = require("./config");
 const { slotsFor, dueSlots, dayOf } = require("./schedule");
 const { findLinks } = require("./links");
 
+const tipName = (t) => {
+  const words = t.body.length > 35 ? `${t.body.slice(0, 35).trim()}…` : t.body;
+  return `#${t.id} ${t.course}: ${words}`;
+};
+
 function statusText(s, kind) {
   const target = config.dailyTarget;
   const left = Math.max(0, target - s.posted);
@@ -24,7 +29,18 @@ function statusText(s, kind) {
     if (toApprove) lines.push(`• Approve ${toApprove} draft(s): /tips`);
     if (toWrite) lines.push(`• Write ${toWrite} new tip(s): /tip`);
   }
-  lines.push(`Waiting: ${s.drafts} draft(s), ${s.approved} approved.`);
+  if (s.postedTips.length) {
+    lines.push("", "Posted today:", ...s.postedTips.map((t) => `• ${tipName(t)}`));
+  }
+  if (s.waiting.length) {
+    lines.push("", "Approved, still to post:");
+    for (const t of s.waiting) {
+      const missing = config.places.filter((p) => !t.done.includes(p));
+      lines.push(`• ${tipName(t)} (not ticked: ${missing.join(", ")})`);
+    }
+    if (s.approved > s.waiting.length) lines.push(`• and ${s.approved - s.waiting.length} more`);
+  }
+  lines.push("", `Drafts to approve: ${s.drafts}`);
   if (s.claimedBy && left) lines.push(`${s.claimedBy} is on it today.`);
   return lines.join("\n");
 }

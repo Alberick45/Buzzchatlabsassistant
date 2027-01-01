@@ -129,7 +129,19 @@ function createStore(query) {
       const rows = await query(`SELECT status, COUNT(*) AS n FROM tips GROUP BY status`);
       const by = Object.fromEntries(rows.map((r) => [r.status, Number(r.n)]));
       const claim = await one(`SELECT name FROM tip_claims WHERE day = $1`, [day]);
+      const postedTips = await query(
+        `SELECT id, course, body FROM tips
+         WHERE status = 'posted' AND posted_at >= $1::timestamptz
+           AND posted_at < $1::timestamptz + INTERVAL '1 day' ORDER BY posted_at`,
+        [`${day}T00:00:00Z`]
+      );
+      const waiting = await query(
+        `SELECT id, course, body FROM tips WHERE status = 'approved' ORDER BY id LIMIT 5`
+      );
+      for (const tip of waiting) tip.done = await this.placesOf(tip.id);
       return {
+        postedTips,
+        waiting,
         posted: Number(posted.n),
         drafts: by.draft || 0,
         approved: by.approved || 0,
