@@ -73,7 +73,7 @@ function createStore(query) {
 
     approve: (id, by) =>
       one(
-        `UPDATE tips SET status = 'approved', approved_by = $2
+        `UPDATE tips SET status = 'approved', approved_by = $2, approved_at = NOW()
          WHERE id = $1 AND status = 'draft' RETURNING *`,
         [id, by]
       ),
@@ -138,7 +138,11 @@ function createStore(query) {
     },
 
     published: (limit = 60) =>
-      query(`SELECT * FROM tips WHERE status = 'posted' ORDER BY posted_at DESC, id DESC LIMIT $1`, [limit]),
+      query(
+        `SELECT *, COALESCE(approved_at, posted_at, created_at) AS shown_at FROM tips
+         WHERE status IN ('approved', 'posted') ORDER BY shown_at DESC, id DESC LIMIT $1`,
+        [limit]
+      ),
 
     /* True only for the first caller, so a reminder is never sent twice. */
     claimReminder: async (day, slot) =>

@@ -276,7 +276,7 @@ function registerTips(bot, { isAdmin, store, adminRecipients, findPicture = prev
       await answer(approved ? "Approved." : "Already handled.");
       if (!approved) return;
       await ctx.editMessageReplyMarkup({ reply_markup: cardKeyboard(approved, [], !!(await store.imageOf(tip.id))) }).catch(() => {});
-      await ctx.reply("Approved. Save the picture, copy the caption, post it in each place and tick it off on the card.");
+      await ctx.reply("Approved, and now on the website. Save the picture, copy the caption, post it in each other place and tick it off on the card.");
     } else if (action.startsWith("place")) {
       const place = config.places[Number(action.slice(5))];
       const result = place && (await store.togglePlace(tip.id, place, ctx.from.id, config.places));
@@ -285,7 +285,7 @@ function registerTips(bot, { isAdmin, store, adminRecipients, findPicture = prev
       await ctx.editMessageReplyMarkup({ reply_markup: cardKeyboard(result.tip, result.done, !!(await store.imageOf(tip.id))) }).catch(() => {});
       if (result.tip.status === "posted" && tip.status !== "posted") {
         const today = await store.today();
-        await ctx.reply(`Posted everywhere. It is on the website now. Today: ${today.posted} of ${config.dailyTarget}.`);
+        await ctx.reply(`Posted everywhere. Today: ${today.posted} of ${config.dailyTarget}.`);
       }
     }
   });

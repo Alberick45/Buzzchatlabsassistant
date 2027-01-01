@@ -80,8 +80,9 @@ test("a tip counts only when every place is ticked, and unticking undoes it", as
   assert.strictEqual((await store.published()).length, 1);
   const undone = await store.togglePlace(tip.id, "WhatsApp", 111, config.places);
   assert.strictEqual(undone.tip.status, "approved");
-  assert.strictEqual((await store.published()).length, 0);
+  assert.strictEqual((await store.published()).length, 1, "approved tips stay on the website");
   assert.ok(await store.discard(tip.id));
+  assert.strictEqual((await store.published()).length, 0);
 });
 
 test("editing an approved tip needs a new approval and clears ticks", async () => {

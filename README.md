@@ -122,7 +122,7 @@ Render free web services spin down after ~15 minutes of inactivity. The first we
 
 A card takes the link's preview picture when there is one; **Add picture** lets an admin send a screenshot instead.
 
-Admins use `/tip` (write), `/tips` (waiting), `/today` (count) and `/links` (ideas), in a private chat with the bot. A tip is drafted, approved, then posted by hand to each place on its card and ticked off. When every place is ticked it counts for the day and appears at `/api/tips` for the website.
+Admins use `/tip` (write), `/tips` (waiting), `/today` (count) and `/links` (ideas), in a private chat with the bot. A tip is drafted, approved, then posted by hand to each place on its card and ticked off. It appears at `/api/tips` for the website as soon as it is approved, and counts for the day once every place is ticked.
 
 - Reminders go to every admin who has pressed Start: 06:00, then 12:00, 15:00, 16:30 and 17:15 while fewer than 2 are posted, and an 18:00 report (Ghana time).
 - Change times, places, courses, openers, link sources, public Telegram channels and the AI refine prompt in `data/tips.json`.

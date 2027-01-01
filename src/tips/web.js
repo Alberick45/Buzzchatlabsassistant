@@ -1,6 +1,6 @@
 "use strict";
 
-// Public, read-only: posted tips for the website. No admin details are sent.
+// Public, read-only: approved and posted tips for the website. No admin details are sent.
 
 const { renderCard } = require("./card");
 
@@ -20,7 +20,7 @@ function tipRoutes(app, store) {
           opener: t.opener,
           body: t.body,
           link: t.link,
-          postedAt: t.posted_at,
+          postedAt: t.shown_at,
           image: `/cards/${t.id}.png?v=${t.version}`,
         })),
       });
@@ -34,7 +34,7 @@ function tipRoutes(app, store) {
     try {
       const id = Number(req.params.id);
       const tip = Number.isInteger(id) && id > 0 && id < 2 ** 31 ? await store.get(id) : null;
-      if (!tip || tip.status !== "posted") return res.sendStatus(404);
+      if (!tip || !["approved", "posted"].includes(tip.status)) return res.sendStatus(404);
       const key = `${tip.id}:${tip.version}`;
       if (!cards.has(key)) {
         if (cards.size >= 60) cards.delete(cards.keys().next().value);
