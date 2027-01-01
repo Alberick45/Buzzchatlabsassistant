@@ -10,7 +10,8 @@ require("dotenv").config({ path: ".env.local" }); // Neon DB URL (won't override
 const { randomBytes } = require("node:crypto");
 const express = require("express");
 const session = require("express-session");
-const { bot, main, handleBotError, webhookSecret } = require("./src/bot");
+const { bot, main, handleBotError, webhookSecret, tips, tipStore } = require("./src/bot");
+const { tipRoutes } = require("./src/tips/web");
 const {
   getMembersForAdmin,
   getUnassigned,
@@ -54,6 +55,8 @@ app.post("/", (req, res) => {
 app.get("/health", (_req, res) => {
   res.json({ ok: true, service: "buzzchat-labs-assistant" });
 });
+
+tipRoutes(app, tipStore);
 
 // ---------- Admin dashboard ----------
 
@@ -341,6 +344,10 @@ function keepAwake(baseUrl) {
   }, 10 * 60 * 1000);
 }
 
+function startTips() {
+  tips.start().catch((err) => console.error("daily tips failed to start:", err));
+}
+
 (async () => {
   await initBot(); // must finish before the first webhook update arrives
 
@@ -356,6 +363,7 @@ function keepAwake(baseUrl) {
 
   if (process.env.WEBHOOK_URL) {
     keepAwake(process.env.WEBHOOK_URL);
+    startTips();
     return;
   }
 
@@ -368,6 +376,7 @@ function keepAwake(baseUrl) {
     return;
   }
   console.log("Polling mode (set WEBHOOK_URL for webhook mode)");
+  startTips();
   await bot.start();
 })().catch((err) => {
   console.error("FATAL:", err);

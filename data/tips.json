@@ -1,0 +1,22 @@
+{
+  "times": { "start": "06:00", "deadline": "18:00", "minGapMinutes": 30 },
+  "dailyTarget": 2,
+  "places": ["Telegram channels", "WhatsApp", "Instagram", "Other websites"],
+  "levels": ["Beginner", "Everyone"],
+  "courses": ["React", "Python", "Web", "Git", "General"],
+  "kinds": {
+    "start": { "label": "Start here", "openers": ["New to {course}? Start here", "Your {course} journey starts here", "As a beginner in {course}, start here"] },
+    "site": { "label": "Use this site", "openers": ["Learning {course}? Try this website", "As a beginner in {course}, use this website", "A handy {course} site for you"] },
+    "build": { "label": "Build this first", "openers": ["Build this first in {course}", "Your first {course} build", "Practise {course}: build this"] },
+    "tip": { "label": "Quick tip", "openers": ["Quick {course} tip", "{course} tip of the day", "Did you know? {course} edition"] }
+  },
+  "sources": {
+    "React": ["https://dev.to/feed/tag/react"],
+    "Python": ["https://dev.to/feed/tag/python"],
+    "Web": ["https://dev.to/feed/tag/webdev"],
+    "Git": ["https://dev.to/feed/tag/git"],
+    "General": ["https://www.freecodecamp.org/news/rss/", "https://dev.to/feed/tag/beginners"]
+  },
+  "telegramChannels": [],
+  "refinePrompt": "You are editing a daily tip for BuzzChat Labs, a coding community in Ghana. Audience: {level}. Course: {course}. Opening line: {opener}. Draft: {draft} Link: {link}\nRewrite the draft in plain, friendly English, under 200 characters, with one clear action. Do not repeat the opening line. Do not invent facts, features or links. If something looks wrong or unclear, say so before rewriting. Give 3 versions with different wording."
+}

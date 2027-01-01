@@ -118,6 +118,15 @@ Render free web services spin down after ~15 minutes of inactivity. The first we
 - `/myid` — your chat id (and group/topic ids when used in the group).
 - `/status` — admins only: database health and member counts.
 
+## Daily tips
+
+Admins use `/tip` (write), `/tips` (waiting), `/today` (count) and `/links` (ideas), in a private chat with the bot. A tip is drafted, approved, then posted by hand to each place on its card and ticked off. When every place is ticked it counts for the day and appears at `/api/tips` for the website.
+
+- Reminders go to every admin who has pressed Start: 06:00, then 12:00, 15:00, 16:30 and 17:15 while fewer than 2 are posted, and an 18:00 report (Ghana time).
+- Change times, places, courses, openers, link sources, public Telegram channels and the AI refine prompt in `data/tips.json`.
+- The tables in `sql/002_tips.sql` are created when the bot starts.
+- Reminders need the service awake, so keep the uptime monitor on `/health`.
+
 ## Group integration
 
 - When someone joins the supergroup, the bot posts a welcome with an "Introduce yourself" button linking to `t.me/<bot>?start=join`.

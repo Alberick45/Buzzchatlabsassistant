@@ -49,6 +49,8 @@ const {
   sql,
 } = require("./db");
 const { getSection, sectionList, chunkText, searchFaq, handbook } = require("./handbook");
+const { createStore } = require("./tips/store");
+const { registerTips } = require("./tips/bot");
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const BOT_USERNAME = process.env.BOT_USERNAME || "BuzzChat5bot";
@@ -481,6 +483,18 @@ bot.use(async (ctx, next) => {
   return next();
 });
 
+// ---------- Daily tips ----------
+// Registered before the other text handlers so a tip being typed reaches it.
+
+const tipStore = createStore((text, params) => sql.query(text, params));
+
+async function adminRecipients() {
+  const rows = await sql.query(`SELECT telegram_id FROM members WHERE is_admin = TRUE AND deleted_at IS NULL`);
+  return [...new Set([...adminIds(), ...rows.map((r) => String(r.telegram_id))])];
+}
+
+const tips = registerTips(bot, { isAdmin, store: tipStore, adminRecipients });
+
 // ---------- Commands ----------
 
 bot.command("start", async (ctx) => {
@@ -530,6 +544,8 @@ bot.command("help", async (ctx) => {
     "/next — Next event",
     "/submit — How to submit a Build-Off entry",
     "/find <name> — Find members",
+    "",
+    "Daily tips (admins): /tip /tips /today /links",
     "",
     "Admins: /status /who /viewteam /unassigned /move /setlead /addteam /broadcast /stats /export /addadmin /removeadmin /admins",
   ].join("\n");
@@ -1890,6 +1906,10 @@ async function main() {
     { command: "submit", description: "How to submit an entry" },
     { command: "find", description: "Find members" },
     { command: "deleteme", description: "Delete your profile" },
+    { command: "tip", description: "Admin: write a daily tip" },
+    { command: "tips", description: "Admin: tips waiting" },
+    { command: "today", description: "Admin: today's tip count" },
+    { command: "links", description: "Admin: link ideas" },
     { command: "status", description: "Admin: bot status" },
     { command: "who", description: "Admin: look up a member" },
     { command: "viewteam", description: "Admin: view a team (1-5)" },
@@ -1917,6 +1937,8 @@ module.exports = {
   main,
   handleBotError,
   webhookSecret,
+  tips,
+  tipStore,
   draftOf,
   toggleSelection,
 };
