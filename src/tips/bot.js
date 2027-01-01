@@ -49,6 +49,12 @@ function registerTips(bot, { isAdmin, store, adminRecipients }) {
     });
   }
 
+  const KIND_QUESTION = [
+    "What should this tip do?",
+    "",
+    ...kinds.map((k) => `• ${config.kinds[k].label}: ${config.kinds[k].help}`),
+  ].join("\n");
+
   /* Level, course and kind are picked with buttons; `ref` is a saved link or 0. */
   function choose(ref, picked) {
     const kb = new InlineKeyboard();
@@ -56,9 +62,27 @@ function registerTips(bot, { isAdmin, store, adminRecipients }) {
     const options = [config.levels, config.courses, kinds.map((k) => config.kinds[k].label)][picked.length];
     options.forEach((label, i) => {
       kb.text(label, `${prefix}:${i}`);
-      if (i % 2) kb.row();
+      if (picked.length === 2 || i % 2) kb.row();
     });
-    return { text: ["Who is this tip for?", "Which course?", "What kind of tip?"][picked.length], kb };
+    return { text: ["Who is this tip for?", "Which course?", KIND_QUESTION][picked.length], kb };
+  }
+
+  /* After a topic is typed, the kind buttons read the rest from `pending`. */
+  function kindKeyboard() {
+    const kb = new InlineKeyboard();
+    kinds.forEach((k, i) => kb.text(config.kinds[k].label, `tk:${i}`).row());
+    return kb;
+  }
+
+  async function wordsQuestion(userId, { level, course, kind, ref }) {
+    const saved = ref ? await store.getLink(ref) : null;
+    pending.set(userId, { level, course, kind, link: saved?.url || null });
+    return (
+      `${level} · ${course} · ${config.kinds[kind].label}\n\nSend the words of the tip (up to ${words.MAX_BODY} characters)` +
+      (saved ? `. I will add this link: ${saved.url}` : ", with a link if there is one.") +
+      `\nExample: ${config.kinds[kind].example}` +
+      "\n/cancel to stop."
+    );
   }
 
   async function sendLinks(chatId, links) {
@@ -110,6 +134,13 @@ function registerTips(bot, { isAdmin, store, adminRecipients }) {
     if (!(await allowed(ctx))) return;
     const ref = Number(ctx.match[1]);
     const picked = ctx.match[2].split(":").filter(Boolean).map(Number);
+    if (picked.length === 2 && config.courses[picked[1]] === "General") {
+      pending.set(ctx.from.id, { topic: true, ref, level: config.levels[picked[0]] });
+      return void (await ctx.editMessageText(
+        "General: what is it about? Type a short topic, e.g. Cybersecurity, AI or Careers.",
+        { reply_markup: new InlineKeyboard().text("No special topic", "tg") }
+      ));
+    }
     if (picked.length < 3) {
       const { text, kb } = choose(ref, picked);
       // a link idea keeps its message; the questions appear below it
@@ -120,13 +151,26 @@ function registerTips(bot, { isAdmin, store, adminRecipients }) {
     const course = config.courses[picked[1]];
     const kind = kinds[picked[2]];
     if (!level || !course || !kind) return;
-    const saved = ref ? await store.getLink(ref) : null;
-    pending.set(ctx.from.id, { level, course, kind, link: saved?.url || null });
-    await ctx.editMessageText(
-      `${level} · ${course} · ${config.kinds[kind].label}\n\nSend the words of the tip (up to ${words.MAX_BODY} characters)` +
-        (saved ? `. I will add this link: ${saved.url}` : ", with a link if there is one.") +
-        "\n/cancel to stop."
-    );
+    await ctx.editMessageText(await wordsQuestion(ctx.from.id, { level, course, kind, ref }));
+  });
+
+  // "General" with no particular topic
+  bot.callbackQuery("tg", async (ctx) => {
+    await ctx.answerCallbackQuery().catch(() => {});
+    if (!(await allowed(ctx))) return;
+    const waiting = pending.get(ctx.from.id);
+    if (!waiting?.topic) return void (await ctx.reply("Start again with /tip"));
+    pending.set(ctx.from.id, { level: waiting.level, ref: waiting.ref, course: "General" });
+    await ctx.editMessageText(KIND_QUESTION, { reply_markup: kindKeyboard() });
+  });
+
+  bot.callbackQuery(/^tk:(\d+)$/, async (ctx) => {
+    await ctx.answerCallbackQuery().catch(() => {});
+    if (!(await allowed(ctx))) return;
+    const waiting = pending.get(ctx.from.id);
+    const kind = kinds[Number(ctx.match[1])];
+    if (!waiting?.course || waiting.kind || !kind) return void (await ctx.reply("Start again with /tip"));
+    await ctx.editMessageText(await wordsQuestion(ctx.from.id, { ...waiting, kind }));
   });
 
   bot.callbackQuery(/^tp:([a-z]+\d*):(\d+):(\d+)$/, async (ctx) => {
@@ -209,6 +253,16 @@ function registerTips(bot, { isAdmin, store, adminRecipients }) {
       return next();
     }
     if (!(await allowed(ctx))) return;
+
+    if (waiting.topic) {
+      const topic = ctx.msg.text.replace(/\s+/g, " ").trim();
+      if (topic.length > 20) return void (await ctx.reply("Keep the topic to 20 characters or fewer."));
+      pending.set(ctx.from.id, { level: waiting.level, ref: waiting.ref, course: topic });
+      return void (await ctx.reply(KIND_QUESTION, { reply_markup: kindKeyboard() }));
+    }
+    if (!waiting.editId && !waiting.kind) {
+      return void (await ctx.reply("Tap one of the buttons above first, or /cancel."));
+    }
 
     const { body, link } = words.parseDraft(ctx.msg.text);
     const problem = words.checkBody(body);

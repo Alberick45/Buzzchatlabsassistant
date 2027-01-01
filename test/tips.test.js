@@ -167,4 +167,15 @@ test("admin writes, approves and ticks a tip through the bot", async () => {
 
   await tap(`tp:approve:${id}:99`);
   assert.match(calls.at(-1).payload.text, /out of date/);
+
+  // General asks for a topic, then explains the kinds
+  await message("/tip");
+  await tap("tn:0:0");
+  await tap(`tn:0:0:${config.courses.indexOf("General")}`);
+  assert.match(calls.at(-1).payload.text, /what is it about/);
+  await message("Cybersecurity");
+  assert.match(calls.at(-1).payload.text, /a small project to make/);
+  await tap("tk:0");
+  await message("Turn on two-step login today.");
+  assert.match(lastPhoto().caption, /Cybersecurity/);
 });

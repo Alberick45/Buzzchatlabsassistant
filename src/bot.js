@@ -530,6 +530,7 @@ bot.command("start", async (ctx) => {
 });
 
 bot.command("help", async (ctx) => {
+  const admin = await isAdmin(ctx);
   const text = [
     "*BuzzChat Labs bot commands*",
     "",
@@ -544,10 +545,14 @@ bot.command("help", async (ctx) => {
     "/next — Next event",
     "/submit — How to submit a Build-Off entry",
     "/find <name> — Find members",
-    "",
-    "Daily tips (admins): /tip /tips /today /links",
-    "",
-    "Admins: /status /who /viewteam /unassigned /move /setlead /addteam /broadcast /stats /export /addadmin /removeadmin /admins",
+    ...(admin
+      ? [
+          "",
+          "Daily tips: /tip /tips /today /links",
+          "",
+          "Admins: /status /who /viewteam /unassigned /move /setlead /addteam /broadcast /stats /export /addadmin /removeadmin /admins",
+        ]
+      : []),
   ].join("\n");
   await ctx.reply(text, { parse_mode: "Markdown" });
 });
@@ -1142,6 +1147,7 @@ bot.command("admins", async (ctx) => {
 
 async function setAdmin(ctx, target, makeAdmin) {
   await updateMember(target.id, { is_admin: makeAdmin });
+  await setAdminMenu(target.telegram_id, makeAdmin);
   await auditLog(
     ctx.member?.id ?? null,
     makeAdmin ? "add_admin" : "remove_admin",
@@ -1893,44 +1899,59 @@ async function main() {
     process.exit(1);
   }
 
-  await bot.api.setMyCommands([
-    { command: "start", description: "Open the main menu / resume onboarding" },
-    { command: "help", description: "Command list" },
-    { command: "myid", description: "Show your chat / topic ids" },
-    { command: "profile", description: "View and edit your profile" },
-    { command: "team", description: "Your team and leads" },
-    { command: "handbook", description: "Handbook sections" },
-    { command: "rules", description: "Group rules" },
-    { command: "faq", description: "Search the FAQ" },
-    { command: "next", description: "Next event" },
-    { command: "submit", description: "How to submit an entry" },
-    { command: "find", description: "Find members" },
-    { command: "deleteme", description: "Delete your profile" },
-    { command: "tip", description: "Admin: write a daily tip" },
-    { command: "tips", description: "Admin: tips waiting" },
-    { command: "today", description: "Admin: today's tip count" },
-    { command: "links", description: "Admin: link ideas" },
-    { command: "status", description: "Admin: bot status" },
-    { command: "who", description: "Admin: look up a member" },
-    { command: "viewteam", description: "Admin: view a team (1-5)" },
-    { command: "unassigned", description: "Admin: members with no team" },
-    { command: "move", description: "Admin: move member to a team" },
-    { command: "setlead", description: "Admin: set a team lead" },
-    { command: "addteam", description: "Admin: create a new team" },
-    { command: "broadcast", description: "Admin: broadcast to team/all" },
-    { command: "stats", description: "Admin: community stats" },
-    { command: "export", description: "Admin: export members CSV" },
-    { command: "addadmin", description: "Admin: make someone an admin" },
-    { command: "removeadmin", description: "Admin: remove an admin" },
-    { command: "admins", description: "Admin: list admins" },
-  ]);
+  await bot.api.setMyCommands(COMMANDS.filter((c) => !c.description.startsWith("Admin:")));
 
   const webhookUrl = process.env.WEBHOOK_URL;
   if (webhookUrl) {
     await bot.api.setWebhook(webhookUrl, { secret_token: webhookSecret() });
     console.log("Webhook set to", webhookUrl);
   }
+
+  for (const id of await adminRecipients()) await setAdminMenu(id, true);
 }
+
+/* Admin commands appear only in the menu of admins. */
+async function setAdminMenu(telegramId, on) {
+  const scope = { type: "chat", chat_id: Number(telegramId) };
+  try {
+    if (on) await bot.api.setMyCommands(COMMANDS, { scope });
+    else await bot.api.deleteMyCommands({ scope });
+  } catch (err) {
+    console.warn(`command menu for ${telegramId}:`, err.message); // e.g. they have not started the bot
+  }
+}
+
+const COMMANDS = [
+  { command: "start", description: "Open the main menu / resume onboarding" },
+  { command: "help", description: "Command list" },
+  { command: "myid", description: "Show your chat / topic ids" },
+  { command: "profile", description: "View and edit your profile" },
+  { command: "team", description: "Your team and leads" },
+  { command: "handbook", description: "Handbook sections" },
+  { command: "rules", description: "Group rules" },
+  { command: "faq", description: "Search the FAQ" },
+  { command: "next", description: "Next event" },
+  { command: "submit", description: "How to submit an entry" },
+  { command: "find", description: "Find members" },
+  { command: "deleteme", description: "Delete your profile" },
+  { command: "tip", description: "Admin: write a daily tip" },
+  { command: "tips", description: "Admin: tips waiting" },
+  { command: "today", description: "Admin: today's tip count" },
+  { command: "links", description: "Admin: link ideas" },
+  { command: "status", description: "Admin: bot status" },
+  { command: "who", description: "Admin: look up a member" },
+  { command: "viewteam", description: "Admin: view a team (1-5)" },
+  { command: "unassigned", description: "Admin: members with no team" },
+  { command: "move", description: "Admin: move member to a team" },
+  { command: "setlead", description: "Admin: set a team lead" },
+  { command: "addteam", description: "Admin: create a new team" },
+  { command: "broadcast", description: "Admin: broadcast to team/all" },
+  { command: "stats", description: "Admin: community stats" },
+  { command: "export", description: "Admin: export members CSV" },
+  { command: "addadmin", description: "Admin: make someone an admin" },
+  { command: "removeadmin", description: "Admin: remove an admin" },
+  { command: "admins", description: "Admin: list admins" },
+];
 
 module.exports = {
   bot,
