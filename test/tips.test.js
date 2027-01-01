@@ -51,6 +51,17 @@ test("card is a 1080x1350 PNG and long words stay inside it", () => {
   assert.ok(wrap("W".repeat(200), 52, 500, 920).length > 1);
 });
 
+test("pictures: found on the page, checked, and drawn", () => {
+  const { previewAddress, toDataUri, isInternal } = require("../src/tips/picture");
+  assert.strictEqual(previewAddress('<meta content="https://a.example/i.png?a=1&amp;b=2" property="og:image">'), "https://a.example/i.png?a=1&b=2");
+  assert.strictEqual(toDataUri(Buffer.from("<html>not a picture</html>")), null);
+  assert.ok(isInternal("127.0.0.1") && isInternal("169.254.169.254") && isInternal("::ffff:10.0.0.1"));
+  assert.ok(!isInternal("8.8.8.8"));
+  const uri = toDataUri(require("node:fs").readFileSync("assets/logo.png"));
+  const tip = { level: "Beginner", course: "Web", opener: "Build this first", body: "x ".repeat(100), link: null };
+  assert.notDeepStrictEqual(renderCard(tip, uri), renderCard(tip));
+});
+
 test("feeds and channel pages give links", () => {
   assert.deepStrictEqual(parseFeed("<rss><item><title><![CDATA[A &amp; B]]></title><link>https://a.example/x</link></item></rss>"), [{ url: "https://a.example/x", title: "A & B" }]);
   const html = '<div class="tgme_widget_message_text js">Read <a href="https://b.example/y">this</a> <a href="https://t.me/z">z</a></div>';
@@ -125,7 +136,8 @@ test("admin writes, approves and ticks a tip through the bot", async () => {
     calls.push({ method, payload });
     return { ok: true, result: { message_id: calls.length, date: 0, chat: { id: 111, type: "private" } } };
   });
-  registerTips(bot, { isAdmin: async (ctx) => ctx.from.id === 111, store, adminRecipients: async () => ["111"] });
+  const picture = `data:image/png;base64,${require("node:fs").readFileSync("assets/logo.png").toString("base64")}`;
+  registerTips(bot, { isAdmin: async (ctx) => ctx.from.id === 111, store, adminRecipients: async () => ["111"], findPicture: async () => picture });
 
   let n = 0;
   const from = (id) => ({ id, is_bot: false, first_name: "A" });
@@ -155,6 +167,7 @@ test("admin writes, approves and ticks a tip through the bot", async () => {
   await message("Start with the official tutorial https://react.dev/learn");
   const draft = lastPhoto();
   assert.match(draft.caption, /official tutorial/);
+  assert.ok(buttons(draft.reply_markup).some((d) => d.startsWith("tp:nopicture:")), "the link's picture is added");
   const approve = buttons(draft.reply_markup).find((d) => d.startsWith("tp:approve:"));
   const id = Number(approve.split(":")[2]);
 
@@ -162,7 +175,7 @@ test("admin writes, approves and ticks a tip through the bot", async () => {
   assert.strictEqual((await store.get(id)).status, "draft", "only admins can approve");
   await tap(approve);
   assert.strictEqual((await store.get(id)).status, "approved");
-  for (let i = 0; i < config.places.length; i++) await tap(`tp:place${i}:${id}:1`);
+  for (let i = 0; i < config.places.length; i++) await tap(`tp:place${i}:${id}:${(await store.get(id)).version}`);
   assert.strictEqual((await store.get(id)).status, "posted");
 
   await tap(`tp:approve:${id}:99`);

@@ -6,6 +6,7 @@ const { InlineKeyboard, InputFile } = require("grammy");
 const config = require("./config");
 const words = require("./text");
 const { renderCard } = require("./card");
+const { previewPicture, toDataUri } = require("./picture");
 const { findLinks } = require("./links");
 const { tick, statusText } = require("./reminders");
 const { dayOf } = require("./schedule");
@@ -14,23 +15,28 @@ const kinds = Object.keys(config.kinds);
 
 const escapeHtml = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-function cardKeyboard(tip, done) {
+function cardKeyboard(tip, done, hasPicture) {
   const kb = new InlineKeyboard();
   const data = (action) => `tp:${action}:${tip.id}:${tip.version}`;
   if (tip.status === "draft") {
     kb.text("Refine with AI", data("refine")).text("Edit words", data("edit")).row();
     kb.text("New opener", data("opener")).text("Discard", data("discard")).row();
-    kb.text("Approve", data("approve"));
+    kb.text(hasPicture ? "Change picture" : "Add picture", data("picture"));
+    if (hasPicture) kb.text("Remove picture", data("nopicture"));
+    kb.row().text("Approve", data("approve"));
     return kb;
   }
   config.places.forEach((place, i) => {
     kb.text(`${done.includes(place) ? "✅" : "⬜"} ${place}`, `tp:place${i}:${tip.id}:${tip.version}`).row();
   });
-  if (tip.status === "approved") kb.text("Edit words", data("edit")).text("Discard", data("discard"));
+  if (tip.status === "approved") {
+    kb.text("Edit words", data("edit")).text("Discard", data("discard")).row();
+    kb.text(hasPicture ? "Change picture" : "Add picture", data("picture"));
+  }
   return kb;
 }
 
-function registerTips(bot, { isAdmin, store, adminRecipients }) {
+function registerTips(bot, { isAdmin, store, adminRecipients, findPicture = previewPicture }) {
   // userId -> what the next text message is for
   const pending = new Map();
 
@@ -43,10 +49,54 @@ function registerTips(bot, { isAdmin, store, adminRecipients }) {
 
   async function showCard(ctx, tip) {
     const done = await store.placesOf(tip.id);
-    await ctx.replyWithPhoto(new InputFile(renderCard(tip), `buzzchat-tip-${tip.id}.png`), {
+    const picture = await store.imageOf(tip.id);
+    await ctx.replyWithPhoto(new InputFile(renderCard(tip, picture?.data), `buzzchat-tip-${tip.id}.png`), {
       caption: words.caption(tip),
-      reply_markup: cardKeyboard(tip, done),
+      reply_markup: cardKeyboard(tip, done, !!picture),
     });
+  }
+
+  /* The link's preview picture, unless the admin already chose their own. */
+  async function addPreview(tip) {
+    if ((await store.imageOf(tip.id))?.own) return tip;
+    const data = tip.link ? await findPicture(tip.link) : null;
+    return (await store.setImage(tip.id, data, false)) || tip;
+  }
+
+  /* The photo in a message, as a data URI. */
+  async function photoOf(ctx) {
+    const file = await ctx.api.getFile(ctx.msg.photo.at(-1).file_id);
+    const res = await fetch(`https://api.telegram.org/file/bot${bot.token}/${file.file_path}`, { signal: AbortSignal.timeout(15000) });
+    return res.ok ? toDataUri(Buffer.from(await res.arrayBuffer())) : null;
+  }
+
+  /* Save the words typed (or sent as a photo caption) as a tip. */
+  async function saveWords(ctx, waiting, text, photo) {
+    const { body, link } = words.parseDraft(text);
+    const problem = words.checkBody(body);
+    if (problem) return void (await ctx.reply(problem));
+    pending.delete(ctx.from.id);
+
+    let tip;
+    let linkChanged = true;
+    if (waiting.editId) {
+      const old = await store.get(waiting.editId);
+      tip = old && (await store.edit(old.id, { opener: old.opener, body, link: link || old.link }));
+      if (!tip) return void (await ctx.reply("That tip can no longer be changed."));
+      linkChanged = tip.link !== old.link;
+    } else {
+      const n = await store.countByKind(waiting.course, waiting.kind);
+      tip = await store.create({
+        ...waiting,
+        opener: words.openerFor(waiting.kind, waiting.course, n),
+        body,
+        link: link || waiting.link,
+        createdBy: ctx.from.id,
+      });
+    }
+    if (photo) tip = (await store.setImage(tip.id, photo, true)) || tip;
+    else if (linkChanged) tip = await addPreview(tip);
+    await showCard(ctx, tip);
   }
 
   const KIND_QUESTION = [
@@ -204,6 +254,15 @@ function registerTips(bot, { isAdmin, store, adminRecipients }) {
       if (tip.status === "posted") return;
       pending.set(ctx.from.id, { editId: tip.id });
       await ctx.reply("Send the new words. Add a link to replace the old one. /cancel to stop.");
+    } else if (action === "picture") {
+      await answer();
+      if (tip.status === "posted") return;
+      pending.set(ctx.from.id, { pictureFor: tip.id });
+      await ctx.reply("Send me the picture as a photo, for example a screenshot of the finished project. /cancel to stop.");
+    } else if (action === "nopicture") {
+      const changed = await store.setImage(tip.id, null, false);
+      await answer();
+      if (changed) await showCard(ctx, changed);
     } else if (action === "opener") {
       const changed = await store.edit(tip.id, { ...tip, opener: words.nextOpener(tip.kind, tip.course, tip.opener) });
       await answer();
@@ -216,19 +275,36 @@ function registerTips(bot, { isAdmin, store, adminRecipients }) {
       const approved = await store.approve(tip.id, ctx.from.id);
       await answer(approved ? "Approved." : "Already handled.");
       if (!approved) return;
-      await ctx.editMessageReplyMarkup({ reply_markup: cardKeyboard(approved, []) }).catch(() => {});
+      await ctx.editMessageReplyMarkup({ reply_markup: cardKeyboard(approved, [], !!(await store.imageOf(tip.id))) }).catch(() => {});
       await ctx.reply("Approved. Save the picture, copy the caption, post it in each place and tick it off on the card.");
     } else if (action.startsWith("place")) {
       const place = config.places[Number(action.slice(5))];
       const result = place && (await store.togglePlace(tip.id, place, ctx.from.id, config.places));
       if (!result) return void (await answer("Approve it first."));
       await answer();
-      await ctx.editMessageReplyMarkup({ reply_markup: cardKeyboard(result.tip, result.done) }).catch(() => {});
+      await ctx.editMessageReplyMarkup({ reply_markup: cardKeyboard(result.tip, result.done, !!(await store.imageOf(tip.id))) }).catch(() => {});
       if (result.tip.status === "posted" && tip.status !== "posted") {
         const today = await store.today();
         await ctx.reply(`Posted everywhere. It is on the website now. Today: ${today.posted} of ${config.dailyTarget}.`);
       }
     }
+  });
+
+  // A photo for a card, alone or with the tip's words as its caption.
+  bot.on("message:photo", async (ctx, next) => {
+    const waiting = ctx.chat.type === "private" && pending.get(ctx.from.id);
+    if (!waiting || !(waiting.pictureFor || waiting.editId || waiting.kind)) return next();
+    if (!(await allowed(ctx))) return;
+    if (!waiting.pictureFor && !ctx.msg.caption) {
+      return void (await ctx.reply("Put the words of the tip in the photo's caption, or send the words first and then tap Add picture."));
+    }
+    const photo = await photoOf(ctx);
+    if (!photo) return void (await ctx.reply("I could not use that picture. Try a smaller one."));
+    if (!waiting.pictureFor) return saveWords(ctx, waiting, ctx.msg.caption, photo);
+    pending.delete(ctx.from.id);
+    const changed = await store.setImage(waiting.pictureFor, photo, true);
+    if (!changed) return void (await ctx.reply("That tip can no longer be changed."));
+    await showCard(ctx, changed);
   });
 
   // A post forwarded to the bot by an admin can become a tip.
@@ -264,27 +340,8 @@ function registerTips(bot, { isAdmin, store, adminRecipients }) {
       return void (await ctx.reply("Tap one of the buttons above first, or /cancel."));
     }
 
-    const { body, link } = words.parseDraft(ctx.msg.text);
-    const problem = words.checkBody(body);
-    if (problem) return void (await ctx.reply(problem));
-    pending.delete(ctx.from.id);
-
-    let tip;
-    if (waiting.editId) {
-      const old = await store.get(waiting.editId);
-      tip = old && (await store.edit(old.id, { opener: old.opener, body, link: link || old.link }));
-      if (!tip) return void (await ctx.reply("That tip can no longer be changed."));
-    } else {
-      const n = await store.countByKind(waiting.course, waiting.kind);
-      tip = await store.create({
-        ...waiting,
-        opener: words.openerFor(waiting.kind, waiting.course, n),
-        body,
-        link: link || waiting.link,
-        createdBy: ctx.from.id,
-      });
-    }
-    await showCard(ctx, tip);
+    if (waiting.pictureFor) return void (await ctx.reply("Send a photo, or /cancel."));
+    await saveWords(ctx, waiting, ctx.msg.text);
   });
 
   return {

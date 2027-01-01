@@ -10,7 +10,7 @@ const { tipRoutes } = require("../src/tips/web");
 test("only posted tips are public", async () => {
   const tip = { id: 1, version: 1, level: "Beginner", course: "Git", opener: "Quick Git tip", body: "Commit small.", link: null, status: "posted", posted_at: "2027-01-02T10:00:00Z", created_by: 111 };
   const app = express();
-  tipRoutes(app, { published: async () => [tip], get: async (id) => (id === 1 ? tip : { ...tip, id, status: "draft" }) });
+  tipRoutes(app, { published: async () => [tip], imageOf: async () => null, get: async (id) => (id === 1 ? tip : { ...tip, id, status: "draft" }) });
   const server = app.listen(0);
   const base = `http://127.0.0.1:${server.address().port}`;
   try {

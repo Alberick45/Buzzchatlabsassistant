@@ -15,6 +15,13 @@ CREATE TABLE IF NOT EXISTS tips (
   posted_at TIMESTAMPTZ
 );
 
+-- The picture on a card, kept apart so lists of tips stay small.
+CREATE TABLE IF NOT EXISTS tip_images (
+  tip_id INTEGER PRIMARY KEY REFERENCES tips(id) ON DELETE CASCADE,
+  data TEXT NOT NULL,
+  own BOOLEAN NOT NULL DEFAULT FALSE
+);
+
 CREATE TABLE IF NOT EXISTS tip_places (
   tip_id INTEGER NOT NULL REFERENCES tips(id) ON DELETE CASCADE,
   place TEXT NOT NULL,

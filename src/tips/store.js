@@ -47,6 +47,30 @@ function createStore(query) {
       return row;
     },
 
+    imageOf: (id) => one(`SELECT data, own FROM tip_images WHERE tip_id = $1`, [id]),
+
+    /* Set or remove (data = null) the picture. Like any change, the tip goes
+       back to draft. */
+    async setImage(id, data, own) {
+      const row = await one(
+        `UPDATE tips SET status = 'draft', approved_by = NULL, version = version + 1
+         WHERE id = $1 AND status IN ('draft', 'approved') RETURNING *`,
+        [id]
+      );
+      if (!row) return null;
+      await query(`DELETE FROM tip_places WHERE tip_id = $1`, [id]);
+      if (data) {
+        await query(
+          `INSERT INTO tip_images (tip_id, data, own) VALUES ($1, $2, $3)
+           ON CONFLICT (tip_id) DO UPDATE SET data = EXCLUDED.data, own = EXCLUDED.own`,
+          [id, data, own]
+        );
+      } else {
+        await query(`DELETE FROM tip_images WHERE tip_id = $1`, [id]);
+      }
+      return row;
+    },
+
     approve: (id, by) =>
       one(
         `UPDATE tips SET status = 'approved', approved_by = $2

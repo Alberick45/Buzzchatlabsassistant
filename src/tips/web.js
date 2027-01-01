@@ -38,7 +38,7 @@ function tipRoutes(app, store) {
       const key = `${tip.id}:${tip.version}`;
       if (!cards.has(key)) {
         if (cards.size >= 60) cards.delete(cards.keys().next().value);
-        cards.set(key, renderCard(tip));
+        cards.set(key, renderCard(tip, (await store.imageOf(id))?.data));
       }
       res.set("Cache-Control", "public, max-age=300").type("png").send(cards.get(key));
     } catch (err) {
